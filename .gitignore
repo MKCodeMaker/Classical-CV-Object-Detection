@@ -1,0 +1,31 @@
+# Virtual environments
+.venv/
+venv/
+env/
+
+# Python caches and bytecode
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.coverage
+htmlcov/
+
+# IDE and OS files
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+
+# Environment and secrets
+.env
+.env.*
+
+# Prototype data and generated outputs (keep folder placeholders tracked)
+data/*
+!data/.gitkeep
+outputs/*
+!outputs/.gitkeep
+
+# Local prompt specification file (kept untracked)
+Classical_CV_Object_Detection.md

@@ -1,0 +1,125 @@
+# Classical CV Object Detection
+
+Lightweight, CPU-only prototype for **model-free object detection using classical computer vision** (no YOLO, no pre-trained detectors/segmenters/embeddings, no model training, no neural inference, and no labelled training dataset).
+
+## Assessment Scope & Rules
+
+- **Task:** Given a single input photograph containing two product categories (4–5 visible instances per category for the assessment demonstration), locate and label every individual visible instance.
+- **Technical Restrictions:**
+  - Runtime dependencies limited strictly to **Python 3**, **OpenCV (`opencv-python`, GUI-capable)**, **NumPy**, and the Python standard library.
+  - **Prohibited:** YOLO, SSD, Faster R-CNN, DETR, SAM, Grounding DINO, OWL-ViT, VLMs, learned weights, neural inference, cloud AI APIs, or GPU requirements.
+  - **No hardcoded counts, positions, dimensions, class colours, or apple/orange-specific rules.**
+- **Reference Initialization Disclosure:** Because there is no labelled training dataset, the prototype requires manual selection of **one representative example per category from the same input photograph** (via `cv2.selectROI` interactively, or explicit `--roi1` / `--roi2` pixel rectangles for reproducible headless runs).
+
+## Project Status (Step 1 — Initialization Only)
+
+| Stage / Component | Status | Notes |
+| --- | --- | --- |
+| Project layout, `.gitignore`, `requirements.txt` | **Implemented (Step 1)** | Minimal prototype structure and pinned tested dependencies |
+| Centralized validated configuration (`src/config.py`) | **Implemented (Step 1)** | Scale, mask, feature, and provisional scoring defaults with validation |
+| CLI `--help` interface (`main.py`) | **Implemented (Step 1)** | Exposes planned options; detection exits non-zero until Steps 2–6 |
+| Configuration & CLI unit tests (`tests/test_config.py`) | **Implemented (Step 1)** | `unittest` suite covering invalid configs and Step 1 CLI behavior |
+| Image I/O, working scale, ROI selection (`src/image_io.py`) | **Planned (Step 2)** | Not yet implemented |
+| Background Lab mask & back-projection fallback (`src/segmentation.py`) | **Planned (Step 3)** | Not yet implemented |
+| Conditional distance-transform + watershed splitting | **Planned (Step 4)** | Not yet implemented |
+| Masked HSV, shape, and texture descriptors (`src/features.py`) | **Planned (Step 5)** | Not yet implemented |
+| Similarity matching, reconciliation, visualization (`src/matching.py`, `src/visualization.py`) | **Planned (Step 6)** | Not yet implemented |
+| Real-photo evaluation & CPU-only benchmark | **Planned (Step 7)** | Requires owner-supplied demonstration photograph |
+| Final verification & complete README | **Planned (Step 8)** | Not yet implemented |
+
+## Planned Pipeline Architecture
+
+```text
+Input Photo (Original Space)
+  │
+  ├─► [Step 2] Bounded Working Resize + Gaussian Blur + HSV/Lab + 2 Reference ROIs
+  │
+  ├─► [Step 3] Border Lab Background Mask (+ Colour Back-Projection Fallback)
+  │
+  ├─► [Step 4] Conditional Distance Transform + Watershed Split (merged regions only)
+  │
+  ├─► [Step 5] Masked Descriptors (2D HSV Hist, Shape, Interior Sobel/Laplacian)
+  │
+  └─► [Step 6] Weighted Similarity + Margin/Threshold + Reconciliation ─► Annotated Image & JSON
+```
+
+## Planned Data Contracts
+
+All bounding boxes and ROIs use explicit `(x, y, width, height)` tuples/lists with clear distinction between **original pixel coordinates** and **working-image pixel coordinates**:
+
+1. **Image / Scale Context** *(planned in `src/image_io.py`)*:
+   - Original BGR image (`uint8`), `(orig_width, orig_height)`
+   - Working BGR, HSV (`H: 0–179`, `S: 0–255`, `V: 0–255`), Lab, and grayscale images (`uint8`)
+   - `(work_width, work_height)` and exact `(scale_x, scale_y)` where `scale_x = work_width / orig_width` and `scale_y = work_height / orig_height` for mapping boxes back to original pixel space.
+2. **Reference ROI** *(planned in `src/image_io.py`)*:
+   - `label`: non-empty category string (`label1 != label2`)
+   - `roi_original`: `(x, y, width, height)` in original pixel coordinates
+   - `roi_working`: `(x, y, width, height)` mapped and clamped to working-image bounds
+3. **Candidate Region** *(planned in `src/segmentation.py`)*:
+   - `candidate_id`: unique integer ID
+   - `bbox_working`: `(x, y, width, height)` in working-image coordinates
+   - `mask`: local `uint8` binary mask aligned to `bbox_working`
+   - `contour`: external contour points in working-image coordinates
+   - `area_px`: foreground pixel count in working space
+   - `source_path`: search path identifier (`"border_lab"` or `"backproj_fallback"`) and split flag
+4. **Feature Descriptor** *(planned in `src/features.py`)*:
+   - `color_hist`: normalized 2D HSV `(hue_bins x sat_bins)` histogram summing to `1.0`
+   - `shape`: bounded/normalized features (`circularity`, `aspect_ratio`, `solidity`) plus `area_px` for diagnostics
+   - `texture`: normalized interior Sobel gradient magnitude and Laplacian response statistics
+   - `valid`: boolean flag and `invalid_reason` string if degenerate
+5. **Similarity Decision** *(planned in `src/matching.py`)*:
+   - `label`: winning category name or `"Unknown"`
+   - `scores`: per-category heuristic similarity scores in `[0.0, 1.0]` (NOT probabilities or calibrated confidence; provisional weights `0.60` colour, `0.25` shape, `0.15` texture)
+   - `component_scores`: `(s_color, s_shape, s_texture)` per category
+   - `reason`: explicit accept, low-score rejection, ambiguity-margin rejection, or invalid-descriptor reason
+6. **Final Detection Record** *(planned in `main.py` / `src/visualization.py`)*:
+   - `id`: unique instance ID
+   - `label`: category name or `"Unknown"`
+   - `bbox`: `[x, y, width, height]` in **original pixel coordinates**
+   - `scores`: per-category heuristic similarity scores
+   - `reason`: decision explanation
+   - Exported alongside image metadata, effective config snapshot, search diagnostics, per-class + unknown counts, and measured stage timings (ms).
+
+## Repository Layout (Step 1)
+
+```text
+Classical-CV-Object-Detection/
+  main.py
+  requirements.txt
+  .gitignore
+  README.md
+  src/
+    __init__.py
+    config.py
+  tests/
+    __init__.py
+    test_config.py
+  data/
+    .gitkeep
+  outputs/
+    .gitkeep
+```
+
+## Setup & Verification
+
+Tested environment:
+- Python `3.13.5`
+- `opencv-python==5.1.0.95` (`cv2` `5.1.0`)
+- `numpy==2.5.5`
+
+Create a local virtual environment (excluded from Git via `.gitignore`) and install dependencies:
+
+```powershell
+python -m venv .venv
+.\.venv\Scripts\Activate.ps1
+pip install -r requirements.txt
+```
+
+Check CLI help and run unit tests:
+
+```powershell
+python main.py --help
+python -m unittest discover -s tests -v
+```
+
+> **Note:** Running `main.py` with detection arguments in Step 1 intentionally returns a non-zero exit code until image I/O and detection stages are implemented in Steps 2–6.
