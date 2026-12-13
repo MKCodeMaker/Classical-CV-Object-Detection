@@ -22,7 +22,6 @@ Lightweight, CPU-only prototype for **model-free object detection using classica
 | CLI `--help` & Step 3 diagnostic mode (`main.py`) | **Implemented (Step 3)** | Outputs unlabelled candidate diagnostics (optional `--debug-segmentation`) |
 | Configuration, image/ROI & segmentation tests (`tests/`) | **Implemented (Step 3)** | `unittest` suite covering config, coordinate mapping, ROIs, and segmentation |
 | Conditional distance-transform + watershed splitting | **Planned (Step 4)** | Not yet implemented |
-| Conditional distance-transform + watershed splitting | **Planned (Step 4)** | Not yet implemented |
 | Masked HSV, shape, and texture descriptors (`src/features.py`) | **Planned (Step 5)** | Not yet implemented |
 | Similarity matching, reconciliation, visualization (`src/matching.py`, `src/visualization.py`) | **Planned (Step 6)** | Not yet implemented |
 | Real-photo evaluation & CPU-only benchmark | **Planned (Step 7)** | Requires owner-supplied demonstration photograph |

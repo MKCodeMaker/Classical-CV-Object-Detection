@@ -328,6 +328,38 @@ def _extract_candidates_from_mask(
     return tuple(candidates), counts
 
 
+def _check_reference_candidate_support(
+    ref_masks: Sequence[ReferenceForeground],
+    candidates: Sequence[CandidateRegion],
+    min_overlap_ratio: float = 0.10,
+) -> tuple[dict[str, int], list[str]]:
+    """Measure overlap between each reference foreground mask and retained candidates."""
+    overlap_by_label: dict[str, int] = {}
+    unsupported: list[str] = []
+
+    for ref_fg in ref_masks:
+        rx, ry, rw, rh = ref_fg.roi_working
+        total_overlap = 0
+        for cand in candidates:
+            cx, cy, cw, ch = cand.bbox_working
+            ix1 = max(rx, cx)
+            iy1 = max(ry, cy)
+            ix2 = min(rx + rw, cx + cw)
+            iy2 = min(ry + rh, cy + ch)
+            if ix1 >= ix2 or iy1 >= iy2:
+                continue
+            ref_slice = ref_fg.mask[iy1 - ry : iy2 - ry, ix1 - rx : ix2 - rx]
+            cand_slice = cand.mask[iy1 - cy : iy2 - cy, ix1 - cx : ix2 - cx]
+            total_overlap += int(np.count_nonzero(cv2.bitwise_and(ref_slice, cand_slice)))
+
+        overlap_by_label[ref_fg.label] = total_overlap
+        min_required = max(1, int(round(min_overlap_ratio * ref_fg.area_px)))
+        if total_overlap < min_required:
+            unsupported.append(ref_fg.label)
+
+    return overlap_by_label, unsupported
+
+
 def _run_backproj_fallback(
     ctx: ImageContext,
     references: Sequence[ReferenceROI],
@@ -336,7 +368,14 @@ def _run_backproj_fallback(
     feature_config: FeatureConfig,
     kernel_size: int,
     initial_warnings: list[str],
-) -> tuple[np.ndarray, tuple[CandidateRegion, ...], tuple[ReferenceForeground, ...], dict[str, Any], bool]:
+) -> tuple[
+    np.ndarray,
+    tuple[CandidateRegion, ...],
+    tuple[ReferenceForeground, ...],
+    dict[str, Any],
+    bool,
+    tuple[str, ...],
+]:
     """Run masked HSV histogram back-projection fallback and reconcile combined mask."""
     warnings = list(initial_warnings)
     ref_foregrounds: list[ReferenceForeground] = []
@@ -398,6 +437,7 @@ def _run_backproj_fallback(
         empty_mask = np.zeros((h, w), dtype=np.uint8)
         diagnostics = {
             "fallback_responses": ref_responses,
+            "reference_support_px": {},
             "raw_contours": 0,
             "retained_candidates": 0,
             "rejected_noise": 0,
@@ -408,7 +448,14 @@ def _run_backproj_fallback(
                 "from the reference ROIs."
             ),
         }
-        return empty_mask, (), tuple(ref_foregrounds), diagnostics, False
+        return (
+            empty_mask,
+            (),
+            tuple(ref_foregrounds),
+            diagnostics,
+            False,
+            tuple(warnings),
+        )
 
     combined = class_masks[0].copy()
     for extra in class_masks[1:]:
@@ -419,14 +466,25 @@ def _run_backproj_fallback(
         combined_clean, mask_config, source_path="backproj_fallback"
     )
     occupancy = float(np.count_nonzero(combined_clean)) / float(h * w)
+    support_px, unsupported_refs = _check_reference_candidate_support(
+        ref_foregrounds, candidates
+    )
+    if unsupported_refs:
+        warnings.append(
+            "Back-projection retained candidates do not support reference(s): "
+            + ", ".join(unsupported_refs)
+            + "."
+        )
+
     reliable = (
         len(ref_foregrounds) == len(references)
         and all(v > 0 for v in ref_responses.values())
+        and not unsupported_refs
         and len(candidates) > 0
         and occupancy <= mask_config.max_area_ratio
         and counts["rejected_oversized"] == 0
     )
-    if not reliable and not warnings:
+    if not reliable and len(warnings) == len(initial_warnings):
         warnings.append(
             "Back-projection fallback produced an implausible or empty candidate mask."
         )
@@ -434,13 +492,21 @@ def _run_backproj_fallback(
     diagnostics = {
         **counts,
         "fallback_responses": ref_responses,
+        "reference_support_px": support_px,
         "occupancy_ratio": occupancy,
         "limitation": (
             "Colour back-projection fallback relies on reference hue/saturation and "
             "may miss low-saturation objects or merge background matching reference hues."
         ),
     }
-    return combined_clean, candidates, tuple(ref_foregrounds), diagnostics, reliable
+    return (
+        combined_clean,
+        candidates,
+        tuple(ref_foregrounds),
+        diagnostics,
+        reliable,
+        tuple(warnings),
+    )
 
 
 def search_candidates(
@@ -482,6 +548,7 @@ def search_candidates(
 
     # Extract reference foreground masks for diagnostics and reference support check.
     ref_masks_primary: list[ReferenceForeground] = []
+    missing_refs: list[str] = []
     ref_errors: list[str] = []
     for ref in references:
         try:
@@ -489,12 +556,35 @@ def search_candidates(
                 extract_reference_foreground(ctx, ref, bg_estimate, mask_config)
             )
         except ReferenceForegroundError as exc:
+            missing_refs.append(ref.label)
             ref_errors.append(str(exc))
 
-    # If border looked coherent and primary found nothing, only trigger fallback if a
-    # reference ROI still showed isolatable local foreground contrast (not blank frame).
-    if fallback_reason is None and len(primary_candidates) == 0 and ref_masks_primary:
-        fallback_reason = "Primary mask produced zero candidates despite supported reference contrast"
+    is_blank_frame = (
+        bg_estimate.is_coherent
+        and primary_occupancy == 0.0
+        and len(primary_candidates) == 0
+        and primary_counts["rejected_oversized"] == 0
+        and len(ref_masks_primary) == 0
+    )
+
+    primary_support_px, unsupported_primary = _check_reference_candidate_support(
+        ref_masks_primary, primary_candidates
+    )
+
+    if fallback_reason is None and not is_blank_frame:
+        if len(primary_candidates) == 0 and ref_masks_primary:
+            fallback_reason = (
+                "Primary mask produced zero candidates despite supported reference contrast"
+            )
+        elif missing_refs:
+            fallback_reason = (
+                "Missing foreground in reference ROI(s): " + ", ".join(missing_refs)
+            )
+        elif unsupported_primary:
+            fallback_reason = (
+                "Primary retained candidates do not support reference ROI(s): "
+                + ", ".join(unsupported_primary)
+            )
 
     if fallback_reason is None:
         warnings.extend(ref_errors)
@@ -504,6 +594,7 @@ def search_candidates(
             "border_mad_lab": bg_estimate.mad_lab,
             "border_coherent": bg_estimate.is_coherent,
             "occupancy_ratio": primary_occupancy,
+            "reference_support_px": primary_support_px,
             "fallback_triggered": False,
         }
         return SegmentationResult(
@@ -518,14 +609,16 @@ def search_candidates(
         )
 
     warnings.append(f"Fallback triggered: {fallback_reason}.")
-    fb_mask, fb_candidates, fb_refs, fb_diag, fb_reliable = _run_backproj_fallback(
-        ctx=ctx,
-        references=references,
-        bg_estimate=bg_estimate,
-        mask_config=mask_config,
-        feature_config=feature_config,
-        kernel_size=kernel_size,
-        initial_warnings=warnings,
+    fb_mask, fb_candidates, fb_refs, fb_diag, fb_reliable, fb_warnings = (
+        _run_backproj_fallback(
+            ctx=ctx,
+            references=references,
+            bg_estimate=bg_estimate,
+            mask_config=mask_config,
+            feature_config=feature_config,
+            kernel_size=kernel_size,
+            initial_warnings=warnings,
+        )
     )
     search_path = "backproj_fallback" if fb_refs else "unreliable"
     fb_diag["kernel_size"] = kernel_size
@@ -534,11 +627,15 @@ def search_candidates(
     fb_diag["fallback_triggered"] = True
     fb_diag["fallback_reason"] = fallback_reason
 
+    final_warnings = list(fb_warnings)
+    if not fb_reliable:
+        final_warnings.append("Segmentation result marked unreliable.")
+
     return SegmentationResult(
         candidates=fb_candidates,
         search_path=search_path,
         reliable=fb_reliable,
-        warnings=tuple(warnings if fb_reliable else [*warnings, "Segmentation result marked unreliable."]),
+        warnings=tuple(final_warnings),
         background_estimate=bg_estimate,
         reference_masks=fb_refs,
         foreground_mask=fb_mask,

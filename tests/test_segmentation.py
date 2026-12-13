@@ -233,6 +233,85 @@ class TestSegmentationFallbackAndDiagnostics(unittest.TestCase):
             self.assertEqual(result.search_path, "unreliable")
             self.assertEqual(len(result.candidates), 0)
             self.assertTrue(len(result.warnings) >= 1)
+            self.assertTrue(
+                any("lacks foreground contrast" in w for w in result.warnings),
+                msg=f"Expected fallback ReferenceForegroundError warning in {result.warnings}",
+            )
+
+    def test_missing_reference_foreground_on_nonblank_image_marks_unreliable(self) -> None:
+        img = np.full((300, 400, 3), (230, 230, 230), dtype=np.uint8)
+        cv2.circle(img, (100, 150), 40, (210, 70, 30), -1)
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            _, ctx, refs = _write_and_prepare(
+                tmpdir,
+                "missing_ref_fg.png",
+                img,
+                roi1=(50, 100, 100, 100),
+                roi2=(250, 100, 90, 90),  # empty background patch
+            )
+            result = search_candidates(ctx, refs, MaskConfig(), FeatureConfig())
+            self.assertFalse(result.reliable)
+            self.assertTrue(result.diagnostics["fallback_triggered"])
+            self.assertTrue(
+                any("lacks foreground contrast" in w for w in result.warnings),
+                msg=f"Missing fallback warning in {result.warnings}",
+            )
+
+    def test_unsupported_reference_triggers_fallback_and_marks_unreliable(self) -> None:
+        img = np.full((300, 400, 3), (230, 230, 230), dtype=np.uint8)
+        cv2.rectangle(img, (60, 100), (140, 180), (210, 70, 30), -1)
+        # Small contrasting square: large enough for ROI foreground mask (>=16 px),
+        # but smaller than min_area_px (0.01 * 300 * 400 = 1200 px) so not retained.
+        cv2.rectangle(img, (280, 130), (296, 146), (30, 170, 50), -1)
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            _, ctx, refs = _write_and_prepare(
+                tmpdir,
+                "unsupported_ref.png",
+                img,
+                roi1=(45, 85, 110, 110),
+                roi2=(272, 122, 32, 32),
+            )
+            cfg = MaskConfig(min_area_ratio=0.01)
+            result = search_candidates(ctx, refs, cfg, FeatureConfig())
+            self.assertFalse(result.reliable)
+            self.assertEqual(result.search_path, "backproj_fallback")
+            self.assertTrue(result.diagnostics["fallback_triggered"])
+            self.assertTrue(
+                any("do not support reference(s): GreenCircle" in w for w in result.warnings),
+                msg=f"Missing unsupported-reference warning in {result.warnings}",
+            )
+
+    def test_fallback_zero_response_warning_propagated(self) -> None:
+        # Incoherent border; ROI 1 has vivid blue object, ROI 2 has low-saturation dark patch
+        # whose hue/saturation histogram fails backproj_threshold=240.
+        img = np.full((300, 400, 3), (210, 210, 210), dtype=np.uint8)
+        for x in range(0, 400, 12):
+            c = (20, 20, 20) if (x // 12) % 2 == 0 else (240, 240, 240)
+            img[:20, x : x + 12] = c
+            img[-20:, x : x + 12] = c
+        cv2.circle(img, (110, 150), 38, (220, 60, 20), -1)
+        cv2.circle(img, (290, 150), 38, (40, 40, 40), -1)
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            _, ctx, refs = _write_and_prepare(
+                tmpdir,
+                "zero_resp.png",
+                img,
+                roi1=(65, 105, 90, 90),
+                roi2=(245, 105, 90, 90),
+            )
+            cfg = MaskConfig(backproj_threshold=254)
+            result = search_candidates(ctx, refs, cfg, FeatureConfig())
+            self.assertFalse(result.reliable)
+            self.assertTrue(
+                any(
+                    "zero foreground response" in w or "do not support reference" in w
+                    for w in result.warnings
+                ),
+                msg=f"Missing fallback diagnostic warning in {result.warnings}",
+            )
 
     def test_debug_artifacts_and_cli_diagnostic_mode(self) -> None:
         img = np.full((300, 400, 3), (235, 235, 235), dtype=np.uint8)
