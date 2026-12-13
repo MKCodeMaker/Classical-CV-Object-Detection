@@ -30,14 +30,35 @@ Python 3, OpenCV, NumPy, and the Python standard library. Tested on Windows 11 w
 
 ```text
 Classical-CV-Object-Detection/
-├── main.py                  # Command-line entry point
-├── src/                     # Image processing, features, matching and export
-├── data/                    # Input photographs (local)
-├── evaluation/ground_truth.json
-├── scripts/evaluate_benchmark.py
-├── tests/                   # Unit and regression tests
-├── outputs/                 # Generated results (local)
-└── requirements.txt
+├── main.py                              # Command-line entry point (tracked)
+├── requirements.txt                     # Pinned runtime dependencies (tracked)
+├── .gitignore                           # Ignore rules for caches, venv, local assets (tracked)
+├── README.md                            # Project documentation (tracked)
+├── src/                                 # Core pipeline modules (tracked)
+│   ├── __init__.py
+│   ├── config.py                        # Validated pipeline configuration
+│   ├── image_io.py                      # Image loading, scaling, ROI selection
+│   ├── segmentation.py                  # Border/spatial Lab search, back-proj, watershed
+│   ├── features.py                      # Masked HSV, shape, and texture descriptors
+│   ├── matching.py                      # Weighted similarity, Unknown rejection, reconciliation
+│   └── visualization.py                 # Annotated image rendering and JSON export
+├── evaluation/
+│   └── ground_truth.json                # Evaluation-only boxes and ROIs (tracked)
+├── scripts/
+│   └── evaluate_benchmark.py            # IoU evaluation and CPU benchmark runner (tracked)
+├── tests/                               # Unit and regression suite (tracked)
+│   ├── __init__.py
+│   ├── test_config.py
+│   ├── test_image_io.py
+│   ├── test_segmentation.py
+│   ├── test_features.py
+│   ├── test_matching.py
+│   └── test_regression_step7.py
+├── data/                                # .gitkeep tracked; input photos local-only (ignored)
+├── outputs/                             # .gitkeep tracked; generated results local-only (ignored)
+├── docs/prompts/                        # Local-only prompt specification (ignored)
+│   └── Classical_CV_Object_Detection.md
+└── .venv/                               # Local-only Python virtual environment (ignored)
 ```
 
 ## Installation

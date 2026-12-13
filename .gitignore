@@ -28,4 +28,4 @@ outputs/*
 !outputs/.gitkeep
 
 # Local prompt specification file (kept untracked)
-Classical_CV_Object_Detection.md
+docs/prompts/
