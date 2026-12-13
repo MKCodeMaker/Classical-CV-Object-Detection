@@ -13,9 +13,15 @@ from src.image_io import (
     ImageLoadError,
     ROISelectionError,
     build_input_metadata,
+    map_box_to_original,
     prepare_image_context,
     select_references,
     validate_category_labels,
+)
+from src.segmentation import (
+    SegmentationError,
+    render_segmentation_debug,
+    search_candidates,
 )
 
 
@@ -25,7 +31,8 @@ def build_parser() -> argparse.ArgumentParser:
         prog="main.py",
         description=(
             "Model-free classical computer vision object detection prototype "
-            "(Step 2: image input and reference selection; detection stages pending)."
+            "(Step 3: image input, ROI selection, and class-agnostic candidate search; "
+            "watershed splitting and matching pending)."
         ),
     )
     parser.add_argument(
@@ -64,7 +71,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--output-dir",
         type=Path,
         default=Path("outputs"),
-        help="Directory where annotated output image and results.json will be written.",
+        help="Directory where outputs (or Step 3 debug masks) will be written.",
     )
     parser.add_argument(
         "--max-dim",
@@ -75,11 +82,19 @@ def build_parser() -> argparse.ArgumentParser:
             f"(default: {ScaleConfig().max_working_dim})."
         ),
     )
+    parser.add_argument(
+        "--debug-segmentation",
+        action="store_true",
+        help=(
+            "Step 3 diagnostic mode: write foreground mask and unlabelled candidate "
+            "overlay images to --output-dir."
+        ),
+    )
     return parser
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    """Run Step 2 image loading, working-space preparation, and ROI selection."""
+    """Run Step 2 input/ROI selection and Step 3 class-agnostic candidate search."""
     parser = build_parser()
     args = parser.parse_args(argv)
 
@@ -121,12 +136,34 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(f"ROI selection error: {exc}", file=sys.stderr)
         return 2
 
+    try:
+        seg_result = search_candidates(ctx, references, config.mask, config.features)
+        debug_paths: dict[str, str] = {}
+        if args.debug_segmentation:
+            rendered = render_segmentation_debug(ctx, seg_result, args.output_dir)
+            debug_paths = {key: str(path) for key, path in rendered.items()}
+    except (SegmentationError, OSError) as exc:
+        print(f"Segmentation error: {exc}", file=sys.stderr)
+        return 1
+
     metadata = build_input_metadata(ctx, references)
-    metadata["output_dir"] = str(args.output_dir)
-    metadata["stage"] = "step2_input_and_reference_selection"
+    metadata["stage"] = "step3_segmentation_diagnostics"
+    metadata["search_path"] = seg_result.search_path
+    metadata["reliable"] = seg_result.reliable
+    metadata["warnings"] = list(seg_result.warnings)
+    metadata["diagnostics"] = seg_result.diagnostics
+    metadata["candidates"] = [
+        {
+            **cand.to_metadata(bbox_original=map_box_to_original(cand.bbox_working, ctx)),
+            "status": "unlabelled_candidate",
+        }
+        for cand in seg_result.candidates
+    ]
+    if debug_paths:
+        metadata["debug_artifacts"] = debug_paths
     metadata["note"] = (
-        "Image loaded and reference ROIs validated; object search and matching "
-        "are not implemented until Steps 3-6."
+        "Class-agnostic candidate search complete; conditional watershed separation "
+        "(Step 4) and feature matching (Steps 5-6) are not yet implemented."
     )
     print(json.dumps(metadata, indent=2))
     return 0

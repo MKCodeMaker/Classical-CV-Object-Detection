@@ -11,16 +11,17 @@ Lightweight, CPU-only prototype for **model-free object detection using classica
   - **No hardcoded counts, positions, dimensions, class colours, or apple/orange-specific rules.**
 - **Reference Initialization Disclosure:** Because there is no labelled training dataset, the prototype requires manual selection of **one representative example per category from the same input photograph** (via `cv2.selectROI` interactively, or explicit `--roi1` / `--roi2` pixel rectangles for reproducible headless runs).
 
-## Project Status (Step 2 — Image Input & Reference Selection)
+## Project Status (Step 3 — Classical Object Search & Candidate Extraction)
 
 | Stage / Component | Status | Notes |
 | --- | --- | --- |
 | Project layout, `.gitignore`, `requirements.txt` | **Implemented (Step 1)** | Minimal prototype structure and pinned tested dependencies |
 | Centralized validated configuration (`src/config.py`) | **Implemented (Step 1)** | Scale, mask, feature, and provisional scoring defaults with validation |
-| CLI `--help` & Step 2 execution (`main.py`) | **Implemented (Step 2)** | Validates labels/ROIs, loads image, outputs input/ROI metadata |
 | Image I/O, working scale, ROI selection (`src/image_io.py`) | **Implemented (Step 2)** | BGR loading, bounded resize, blurred HSV/Lab/Gray, headless & interactive ROIs |
-| Configuration, CLI & image/ROI tests (`tests/`) | **Implemented (Step 2)** | `unittest` suite covering config, coordinate mapping, and ROI validation |
-| Background Lab mask & back-projection fallback (`src/segmentation.py`) | **Planned (Step 3)** | Not yet implemented |
+| Background Lab mask & back-projection fallback (`src/segmentation.py`) | **Implemented (Step 3)** | Border Lab search, ROI foreground isolation, back-projection fallback, debug overlays |
+| CLI `--help` & Step 3 diagnostic mode (`main.py`) | **Implemented (Step 3)** | Outputs unlabelled candidate diagnostics (optional `--debug-segmentation`) |
+| Configuration, image/ROI & segmentation tests (`tests/`) | **Implemented (Step 3)** | `unittest` suite covering config, coordinate mapping, ROIs, and segmentation |
+| Conditional distance-transform + watershed splitting | **Planned (Step 4)** | Not yet implemented |
 | Conditional distance-transform + watershed splitting | **Planned (Step 4)** | Not yet implemented |
 | Masked HSV, shape, and texture descriptors (`src/features.py`) | **Planned (Step 5)** | Not yet implemented |
 | Similarity matching, reconciliation, visualization (`src/matching.py`, `src/visualization.py`) | **Planned (Step 6)** | Not yet implemented |
@@ -56,13 +57,13 @@ All bounding boxes and ROIs use explicit `(x, y, width, height)` tuples/lists wi
    - `roi_original`: `(x, y, width, height)` in original pixel coordinates
    - `roi_working`: `(x, y, width, height)` mapped and clamped to working-image bounds
    - `selection_mode`: `"explicit"` (headless) or `"interactive"` (`cv2.selectROI`)
-3. **Candidate Region** *(planned in `src/segmentation.py`)*:
+3. **Candidate Region** *(implemented in `src/segmentation.py`)*:
    - `candidate_id`: unique integer ID
    - `bbox_working`: `(x, y, width, height)` in working-image coordinates
    - `mask`: local `uint8` binary mask aligned to `bbox_working`
    - `contour`: external contour points in working-image coordinates
    - `area_px`: foreground pixel count in working space
-   - `source_path`: search path identifier (`"border_lab"` or `"backproj_fallback"`) and split flag
+   - `source_path`: search path identifier (`"border_lab"` or `"backproj_fallback"`) and split flag (`was_split`)
 4. **Feature Descriptor** *(planned in `src/features.py`)*:
    - `color_hist`: normalized 2D HSV `(hue_bins x sat_bins)` histogram summing to `1.0`
    - `shape`: bounded/normalized features (`circularity`, `aspect_ratio`, `solidity`) plus `area_px` for diagnostics
@@ -81,7 +82,7 @@ All bounding boxes and ROIs use explicit `(x, y, width, height)` tuples/lists wi
    - `reason`: decision explanation
    - Exported alongside image metadata, effective config snapshot, search diagnostics, per-class + unknown counts, and measured stage timings (ms).
 
-## Repository Layout (Step 2)
+## Repository Layout (Step 3)
 
 ```text
 Classical-CV-Object-Detection/
@@ -93,10 +94,12 @@ Classical-CV-Object-Detection/
     __init__.py
     config.py
     image_io.py
+    segmentation.py
   tests/
     __init__.py
     test_config.py
     test_image_io.py
+    test_segmentation.py
   data/
     .gitkeep
   outputs/
@@ -125,10 +128,10 @@ python main.py --help
 python -m unittest discover -s tests -v
 ```
 
-Step 2 headless input & ROI validation example (no classification/detection claimed yet):
+Step 3 diagnostic search example (outputs unlabelled candidates and optional debug masks; no classification claimed yet):
 
 ```powershell
-python main.py --image data/your_photo.jpg --labels CategoryA CategoryB --roi1 100 120 150 150 --roi2 400 130 160 160
+python main.py --image data/your_photo.jpg --labels CategoryA CategoryB --roi1 100 120 150 150 --roi2 400 130 160 160 --debug-segmentation --output-dir outputs/debug_step3
 ```
 
-> **Note:** Step 2 validates image loading, working-image scaling, and reference ROI selection only. Object search, separation, descriptors, and matching are implemented in Steps 3–6.
+> **Note:** Step 3 performs class-agnostic candidate search (and colour-back-projection fallback when primary border estimation is unreliable). Conditional watershed splitting (Step 4), handcrafted descriptors (Step 5), and matching (Step 6) remain pending.

@@ -168,6 +168,16 @@ class TestReferenceSelection(unittest.TestCase):
             with self.assertRaises(ROISelectionError):
                 select_references(ctx, ("ItemA", "ItemB"), cfg, roi1=(80, 120, 100, 100))
 
+            # Identical ROIs for two different categories rejected.
+            with self.assertRaises(ROISelectionError):
+                select_references(
+                    ctx,
+                    ("ItemA", "ItemB"),
+                    cfg,
+                    roi1=(80, 120, 100, 100),
+                    roi2=(80, 120, 100, 100),
+                )
+
             # Out-of-bounds, empty, and too-small in working space rejected.
             invalid_rois = [
                 (-1, 10, 80, 80),
@@ -212,6 +222,15 @@ class TestReferenceSelection(unittest.TestCase):
                     ("Alpha", "Beta"),
                     cfg,
                     roi_selector=lambda _label, _img: (0, 0, 0, 0),
+                )
+
+            # Identical interactive ROIs rejected.
+            with self.assertRaises(ROISelectionError):
+                select_references(
+                    ctx,
+                    ("Alpha", "Beta"),
+                    cfg,
+                    roi_selector=lambda _label, _img: (50, 40, 60, 60),
                 )
 
             # GUI failure surfaces reproducible coordinate-mode instructions.
@@ -265,12 +284,13 @@ class TestCliStepTwoIntegration(unittest.TestCase):
             self.assertEqual(before_sha, after_sha)
 
             payload = json.loads(proc.stdout)
-            self.assertEqual(payload["stage"], "step2_input_and_reference_selection")
+            self.assertEqual(payload["stage"], "step3_segmentation_diagnostics")
             self.assertEqual(payload["image"]["original_size"], [800, 600])
             self.assertEqual(payload["image"]["working_size"], [400, 300])
             self.assertEqual(payload["references"][0]["label"], "Item1")
             self.assertEqual(payload["references"][0]["roi_original"], [100, 200, 180, 180])
             self.assertEqual(payload["references"][0]["roi_working"], [50, 100, 90, 90])
+            self.assertIn("candidates", payload)
             self.assertNotIn("detections", payload)
 
 

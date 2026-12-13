@@ -333,6 +333,10 @@ def select_references(
                     selection_mode="explicit",
                 )
             )
+        if refs[0].roi_original == refs[1].roi_original:
+            raise ROISelectionError(
+                "Reference ROIs for both categories must not be identical rectangles."
+            )
         return (refs[0], refs[1])
 
     selector = roi_selector
@@ -370,6 +374,10 @@ def select_references(
                 roi_working=work_box,
                 selection_mode="interactive",
             )
+        )
+    if interactive_refs[0].roi_original == interactive_refs[1].roi_original:
+        raise ROISelectionError(
+            "Reference ROIs for both categories must not be identical rectangles."
         )
     return (interactive_refs[0], interactive_refs[1])
 

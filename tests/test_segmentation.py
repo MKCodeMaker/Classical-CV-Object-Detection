@@ -1,0 +1,295 @@
+"""Unit tests for Step 3 class-agnostic segmentation and fallback search."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+
+import cv2
+import numpy as np
+
+from src.config import FeatureConfig, MaskConfig, ScaleConfig
+from src.image_io import prepare_image_context, select_references
+from src.segmentation import (
+    ReferenceForegroundError,
+    estimate_border_background,
+    extract_reference_foreground,
+    render_segmentation_debug,
+    search_candidates,
+)
+
+
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
+
+
+def _write_and_prepare(
+    tmpdir: str,
+    name: str,
+    image: np.ndarray,
+    roi1: tuple[int, int, int, int],
+    roi2: tuple[int, int, int, int],
+    labels: tuple[str, str] = ("BlueBox", "GreenCircle"),
+    max_dim: int = 512,
+):
+    path = Path(tmpdir) / name
+    assert cv2.imwrite(str(path), image)
+    scale_cfg = ScaleConfig(max_working_dim=max_dim, min_roi_size=16)
+    ctx = prepare_image_context(path, scale_cfg)
+    refs = select_references(ctx, labels, scale_cfg, roi1=roi1, roi2=roi2)
+    return path, ctx, refs
+
+
+class TestSegmentationPrimaryPath(unittest.TestCase):
+    """Verify border-Lab foreground search, noise rejection, blank frame, and merged blobs."""
+
+    def test_distinct_non_fruit_objects_and_mask_geometry(self) -> None:
+        # 5 objects total (3 blue rectangles, 2 green circles) on light neutral matte background.
+        img = np.full((360, 480, 3), (230, 230, 230), dtype=np.uint8)
+        truth_boxes = [
+            (40, 40, 60, 60),
+            (180, 40, 60, 60),
+            (320, 40, 60, 60),
+            (80, 200, 70, 70),
+            (270, 200, 70, 70),
+        ]
+        for bx, by, bw, bh in truth_boxes[:3]:
+            cv2.rectangle(img, (bx, by), (bx + bw, by + bh), (210, 80, 30), -1)
+        for bx, by, bw, bh in truth_boxes[3:]:
+            cx, cy = bx + bw // 2, by + bh // 2
+            cv2.circle(img, (cx, cy), bw // 2, (40, 175, 45), -1)
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            # Give generous ROIs that include surrounding background around one object each.
+            _, ctx, refs = _write_and_prepare(
+                tmpdir,
+                "objects.png",
+                img,
+                roi1=(25, 25, 90, 90),
+                roi2=(65, 185, 100, 100),
+            )
+            result = search_candidates(ctx, refs, MaskConfig(), FeatureConfig())
+
+            self.assertEqual(result.search_path, "border_lab")
+            self.assertTrue(result.reliable)
+            self.assertEqual(len(result.candidates), 5)
+
+            for cand in result.candidates:
+                cx, cy, cw, ch = cand.bbox_working
+                self.assertEqual(cand.mask.shape, (ch, cw))
+                self.assertEqual(cand.mask.dtype, np.uint8)
+                self.assertGreaterEqual(cx, 0)
+                self.assertGreaterEqual(cy, 0)
+                self.assertLessEqual(cx + cw, ctx.work_width)
+                self.assertLessEqual(cy + ch, ctx.work_height)
+                self.assertGreater(cand.area_px, 0)
+                self.assertEqual(cand.area_px, int(np.count_nonzero(cand.mask)))
+                # Contour coordinates must fit inside working image bounds.
+                self.assertGreaterEqual(int(cand.contour[:, :, 0].min()), cx)
+                self.assertLess(int(cand.contour[:, :, 0].max()), cx + cw)
+
+            # Verify bounding boxes stay near fixture truth.
+            for tx, ty, tw, th in truth_boxes:
+                matched = any(
+                    abs(c.bbox_working[0] - tx) <= 6
+                    and abs(c.bbox_working[1] - ty) <= 6
+                    and abs(c.bbox_working[2] - tw) <= 8
+                    and abs(c.bbox_working[3] - th) <= 8
+                    for c in result.candidates
+                )
+                self.assertTrue(matched, msg=f"Missing truth box {(tx, ty, tw, th)}")
+
+            # Verify reference foreground masks exclude obvious ROI border background.
+            self.assertEqual(len(result.reference_masks), 2)
+            for ref_fg in result.reference_masks:
+                rh, rw = ref_fg.mask.shape
+                self.assertLess(ref_fg.area_px, rw * rh)
+                self.assertEqual(int(ref_fg.mask[0, 0]), 0)
+
+    def test_noise_is_rejected_and_blank_frame_has_no_candidates(self) -> None:
+        img = np.full((300, 400, 3), (225, 225, 225), dtype=np.uint8)
+        # Two valid objects plus isolated 4x4 noise specks below min_area_ratio.
+        cv2.rectangle(img, (50, 80), (120, 150), (200, 60, 40), -1)
+        cv2.rectangle(img, (250, 80), (320, 150), (40, 160, 210), -1)
+        for nx, ny in ((30, 30), (200, 240), (360, 260), (150, 200)):
+            img[ny : ny + 4, nx : nx + 4] = (20, 20, 20)
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            _, ctx, refs = _write_and_prepare(
+                tmpdir,
+                "noisy.png",
+                img,
+                roi1=(40, 70, 90, 90),
+                roi2=(240, 70, 90, 90),
+            )
+            result = search_candidates(ctx, refs, MaskConfig(), FeatureConfig())
+            self.assertEqual(result.search_path, "border_lab")
+            self.assertEqual(len(result.candidates), 2)
+
+            # Blank frame test: completely uniform image yields zero candidates.
+            blank = np.full((300, 400, 3), (220, 220, 220), dtype=np.uint8)
+            _, blank_ctx, blank_refs = _write_and_prepare(
+                tmpdir,
+                "blank.png",
+                blank,
+                roi1=(40, 70, 90, 90),
+                roi2=(240, 70, 90, 90),
+            )
+            blank_res = search_candidates(blank_ctx, blank_refs, MaskConfig(), FeatureConfig())
+            self.assertEqual(blank_res.search_path, "border_lab")
+            self.assertEqual(len(blank_res.candidates), 0)
+            self.assertTrue(blank_res.reliable)
+
+    def test_merged_component_is_retained_for_step_four(self) -> None:
+        img = np.full((320, 420, 3), (235, 235, 235), dtype=np.uint8)
+        # Two touching circles forming one merged foreground blob + one isolated circle.
+        cv2.circle(img, (110, 150), 42, (30, 50, 210), -1)
+        cv2.circle(img, (175, 150), 42, (30, 50, 210), -1)
+        cv2.circle(img, (320, 150), 42, (30, 170, 230), -1)
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            _, ctx, refs = _write_and_prepare(
+                tmpdir,
+                "merged.png",
+                img,
+                roi1=(65, 105, 90, 90),
+                roi2=(275, 105, 90, 90),
+            )
+            result = search_candidates(ctx, refs, MaskConfig(), FeatureConfig())
+            self.assertEqual(result.search_path, "border_lab")
+            self.assertEqual(len(result.candidates), 2)
+            widths = sorted(c.bbox_working[2] for c in result.candidates)
+            self.assertGreater(widths[1], 130)
+
+
+class TestSegmentationFallbackAndDiagnostics(unittest.TestCase):
+    """Verify deterministic fallback, unreliable surfacing, and debug rendering."""
+
+    def test_incoherent_border_triggers_backproj_fallback_without_duplicates(self) -> None:
+        # High-contrast alternating border strips make border Lab incoherent (MAD >> 18).
+        img = np.zeros((320, 420, 3), dtype=np.uint8)
+        img[:, :] = (200, 200, 200)
+        for x in range(0, 420, 16):
+            color = (30, 30, 30) if (x // 16) % 2 == 0 else (230, 230, 230)
+            img[:24, x : x + 16] = color
+            img[-24:, x : x + 16] = color
+        for y in range(0, 320, 16):
+            color = (30, 30, 30) if (y // 16) % 2 == 0 else (230, 230, 230)
+            img[y : y + 16, :24] = color
+            img[y : y + 16, -24:] = color
+
+        # Saturated objects inside the uniform interior.
+        cv2.circle(img, (110, 160), 38, (220, 60, 20), -1)  # vivid blue
+        cv2.circle(img, (210, 160), 38, (220, 60, 20), -1)  # vivid blue
+        cv2.circle(img, (310, 160), 38, (30, 190, 60), -1)  # vivid green
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            _, ctx, refs = _write_and_prepare(
+                tmpdir,
+                "cluttered_border.png",
+                img,
+                roi1=(65, 115, 90, 90),
+                roi2=(265, 115, 90, 90),
+            )
+            bg_est = estimate_border_background(ctx.working_lab, MaskConfig())
+            self.assertFalse(bg_est.is_coherent)
+
+            result = search_candidates(ctx, refs, MaskConfig(), FeatureConfig())
+            self.assertEqual(result.search_path, "backproj_fallback")
+            self.assertTrue(result.diagnostics["fallback_triggered"])
+            self.assertTrue(result.reliable)
+            # Reconciled combined mask must produce 3 non-duplicate candidates.
+            self.assertEqual(len(result.candidates), 3)
+
+    def test_unrecoverable_fallback_is_surfaced_as_unreliable(self) -> None:
+        # Incoherent border + flat gray interior inside both ROIs -> cannot isolate foreground.
+        img = np.full((300, 400, 3), (128, 128, 128), dtype=np.uint8)
+        for x in range(0, 400, 12):
+            c = (15, 15, 15) if (x // 12) % 2 == 0 else (245, 245, 245)
+            img[:20, x : x + 12] = c
+            img[-20:, x : x + 12] = c
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            _, ctx, refs = _write_and_prepare(
+                tmpdir,
+                "unreliable.png",
+                img,
+                roi1=(60, 90, 80, 80),
+                roi2=(240, 90, 80, 80),
+            )
+            with self.assertRaises(ReferenceForegroundError):
+                extract_reference_foreground(
+                    ctx,
+                    refs[0],
+                    estimate_border_background(ctx.working_lab, MaskConfig()),
+                    MaskConfig(),
+                )
+
+            result = search_candidates(ctx, refs, MaskConfig(), FeatureConfig())
+            self.assertFalse(result.reliable)
+            self.assertEqual(result.search_path, "unreliable")
+            self.assertEqual(len(result.candidates), 0)
+            self.assertTrue(len(result.warnings) >= 1)
+
+    def test_debug_artifacts_and_cli_diagnostic_mode(self) -> None:
+        img = np.full((300, 400, 3), (235, 235, 235), dtype=np.uint8)
+        cv2.circle(img, (100, 150), 40, (200, 70, 30), -1)
+        cv2.circle(img, (290, 150), 40, (30, 160, 220), -1)
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            img_path, ctx, refs = _write_and_prepare(
+                tmpdir,
+                "cli_seg.png",
+                img,
+                roi1=(55, 105, 90, 90),
+                roi2=(245, 105, 90, 90),
+            )
+            out_dir = Path(tmpdir) / "debug_out"
+
+            result = search_candidates(ctx, refs, MaskConfig(), FeatureConfig())
+            written = render_segmentation_debug(ctx, result, out_dir)
+            self.assertTrue(written["foreground_mask"].is_file())
+            self.assertTrue(written["candidates_overlay"].is_file())
+
+            proc = subprocess.run(
+                [
+                    sys.executable,
+                    str(PROJECT_ROOT / "main.py"),
+                    "--image",
+                    str(img_path),
+                    "--labels",
+                    "CatA",
+                    "CatB",
+                    "--roi1",
+                    "55",
+                    "105",
+                    "90",
+                    "90",
+                    "--roi2",
+                    "245",
+                    "105",
+                    "90",
+                    "90",
+                    "--output-dir",
+                    str(out_dir),
+                    "--debug-segmentation",
+                ],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(proc.returncode, 0, msg=proc.stderr)
+            payload = json.loads(proc.stdout)
+            self.assertEqual(payload["stage"], "step3_segmentation_diagnostics")
+            self.assertEqual(payload["search_path"], "border_lab")
+            self.assertTrue(payload["reliable"])
+            self.assertEqual(len(payload["candidates"]), 2)
+            self.assertIn("debug_artifacts", payload)
+            self.assertTrue(Path(payload["debug_artifacts"]["foreground_mask"]).is_file())
+
+
+if __name__ == "__main__":
+    unittest.main()
