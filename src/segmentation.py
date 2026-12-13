@@ -944,8 +944,22 @@ def split_merged_candidates(
         for idx, c in enumerate(updated_candidates, start=1)
     )
 
+    post_support_px, post_unsupported = _check_reference_candidate_support(
+        seg_result.reference_masks, reindexed
+    )
+    reliable = seg_result.reliable
+    if post_unsupported:
+        reliable = False
+        warnings.append(
+            "Post-watershed retained candidates do not support reference(s): "
+            + ", ".join(post_unsupported)
+            + "."
+        )
+
     diagnostics = dict(seg_result.diagnostics)
     diagnostics["retained_candidates"] = len(reindexed)
+    diagnostics["reference_support_px"] = post_support_px
+    diagnostics["valid_classification_input"] = reliable and len(reindexed) > 0
     diagnostics["watershed"] = {
         "attempted": attempted,
         "split_parents": split_parents,
@@ -957,7 +971,7 @@ def split_merged_candidates(
     return SegmentationResult(
         candidates=reindexed,
         search_path=seg_result.search_path,
-        reliable=seg_result.reliable,
+        reliable=reliable,
         warnings=tuple(warnings),
         background_estimate=seg_result.background_estimate,
         reference_masks=seg_result.reference_masks,

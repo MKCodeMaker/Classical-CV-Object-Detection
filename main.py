@@ -9,6 +9,12 @@ import sys
 from typing import Sequence
 
 from src.config import ConfigError, PipelineConfig, ScaleConfig
+from src.features import (
+    FeatureExtractionError,
+    ReferenceDescriptorError,
+    extract_candidate_descriptor,
+    extract_reference_descriptor,
+)
 from src.image_io import (
     ImageLoadError,
     ROISelectionError,
@@ -32,8 +38,8 @@ def build_parser() -> argparse.ArgumentParser:
         prog="main.py",
         description=(
             "Model-free classical computer vision object detection prototype "
-            "(Step 4: image input, ROI selection, candidate search, and conditional "
-            "watershed separation; descriptors and matching pending)."
+            "(Step 5: input, segmentation, conditional watershed, and handcrafted "
+            "descriptors; similarity matching pending)."
         ),
     )
     parser.add_argument(
@@ -148,12 +154,34 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(f"Segmentation error: {exc}", file=sys.stderr)
         return 1
 
+    ref_descriptor_summaries: list[dict[str, object]] = []
+    cand_descriptor_summaries: list[dict[str, object]] = []
+    if not seg_result.diagnostics.get("is_blank_scene"):
+        try:
+            for idx, ref_fg in enumerate(seg_result.reference_masks, start=1):
+                ref_desc = extract_reference_descriptor(
+                    ctx, ref_fg, config.features, region_id=f"ref_{idx}"
+                )
+                ref_descriptor_summaries.append(
+                    {"label": ref_fg.label, **ref_desc.to_summary()}
+                )
+            for cand in seg_result.candidates:
+                cand_desc = extract_candidate_descriptor(ctx, cand, config.features)
+                cand_descriptor_summaries.append(cand_desc.to_summary())
+        except ReferenceDescriptorError as exc:
+            print(f"Reference descriptor error: {exc}", file=sys.stderr)
+            return 2
+        except FeatureExtractionError as exc:
+            print(f"Feature extraction error: {exc}", file=sys.stderr)
+            return 1
+
     metadata = build_input_metadata(ctx, references)
-    metadata["stage"] = "step4_segmentation_watershed_diagnostics"
+    metadata["stage"] = "step5_feature_extraction_diagnostics"
     metadata["search_path"] = seg_result.search_path
     metadata["reliable"] = seg_result.reliable
     metadata["warnings"] = list(seg_result.warnings)
     metadata["diagnostics"] = seg_result.diagnostics
+    metadata["reference_descriptors"] = ref_descriptor_summaries
     metadata["candidates"] = [
         {
             **cand.to_metadata(bbox_original=map_box_to_original(cand.bbox_working, ctx)),
@@ -161,6 +189,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         }
         for cand in seg_result.candidates
     ]
+    metadata["candidate_descriptors"] = cand_descriptor_summaries
     if debug_paths:
         metadata["debug_artifacts"] = debug_paths
     if seg_result.diagnostics.get("is_blank_scene"):
@@ -169,8 +198,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         )
     else:
         metadata["note"] = (
-            "Class-agnostic candidate search and conditional watershed separation "
-            "complete; descriptors (Step 5) and matching (Step 6) are not yet implemented."
+            "Handcrafted descriptors extracted for references and candidates; "
+            "similarity matching and labelling (Step 6) are not yet implemented."
         )
     print(json.dumps(metadata, indent=2))
     return 0

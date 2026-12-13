@@ -363,7 +363,7 @@ class TestSegmentationFallbackAndDiagnostics(unittest.TestCase):
             )
             self.assertEqual(proc.returncode, 0, msg=proc.stderr)
             payload = json.loads(proc.stdout)
-            self.assertEqual(payload["stage"], "step4_segmentation_watershed_diagnostics")
+            self.assertEqual(payload["stage"], "step5_feature_extraction_diagnostics")
             self.assertEqual(payload["search_path"], "border_lab")
             self.assertTrue(payload["reliable"])
             self.assertEqual(len(payload["candidates"]), 2)
@@ -506,6 +506,56 @@ class TestConditionalWatershed(unittest.TestCase):
             self.assertTrue(split_res.diagnostics["is_blank_scene"])
             self.assertFalse(split_res.diagnostics["valid_classification_input"])
             self.assertEqual(split_res.diagnostics["watershed"]["attempted"], 0)
+
+    def test_post_watershed_reference_support_revalidated(self) -> None:
+        img = np.full((320, 420, 3), (235, 235, 235), dtype=np.uint8)
+        cv2.circle(img, (110, 150), 42, (30, 50, 210), -1)
+        cv2.circle(img, (175, 150), 42, (30, 50, 210), -1)
+        cv2.circle(img, (325, 150), 42, (30, 170, 230), -1)
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            _, ctx, refs = _write_and_prepare(
+                tmpdir,
+                "post_ws_support.png",
+                img,
+                roi1=(65, 105, 90, 90),
+                roi2=(280, 105, 90, 90),
+            )
+            cfg = MaskConfig()
+            raw_res = search_candidates(ctx, refs, cfg, FeatureConfig())
+            split_res = split_merged_candidates(ctx, raw_res, cfg)
+
+            self.assertTrue(split_res.reliable)
+            self.assertIn("reference_support_px", split_res.diagnostics)
+            self.assertGreater(split_res.diagnostics["reference_support_px"]["BlueBox"], 0)
+            self.assertGreater(split_res.diagnostics["reference_support_px"]["GreenCircle"], 0)
+
+            # Simulate an unaligned/unsupported reference foreground post-watershed.
+            from src.segmentation import ReferenceForeground, SegmentationResult
+
+            bad_ref_fg = ReferenceForeground(
+                label="OffTarget",
+                roi_working=(10, 10, 30, 30),
+                mask=np.full((30, 30), 255, dtype=np.uint8),
+                area_px=900,
+                method="synthetic",
+            )
+            fake_raw = SegmentationResult(
+                candidates=raw_res.candidates,
+                search_path=raw_res.search_path,
+                reliable=True,
+                warnings=raw_res.warnings,
+                background_estimate=raw_res.background_estimate,
+                reference_masks=(*raw_res.reference_masks, bad_ref_fg),
+                foreground_mask=raw_res.foreground_mask,
+                diagnostics=raw_res.diagnostics,
+            )
+            post_res = split_merged_candidates(ctx, fake_raw, cfg)
+            self.assertFalse(post_res.reliable)
+            self.assertFalse(post_res.diagnostics["valid_classification_input"])
+            self.assertTrue(
+                any("Post-watershed retained candidates do not support" in w for w in post_res.warnings)
+            )
 
 
 if __name__ == "__main__":
