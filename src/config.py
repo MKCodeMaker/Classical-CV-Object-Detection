@@ -79,6 +79,13 @@ class MaskConfig:
     min_area_ratio: float = 0.001
     max_area_ratio: float = 0.50
     backproj_threshold: int = 40
+    watershed_area_factor: float = 1.35
+    watershed_solidity_threshold: float = 0.88
+    watershed_peak_ratio: float = 0.52
+    watershed_min_peak_distance_ratio: float = 0.70
+    watershed_neck_valley_ratio: float = 0.88
+    watershed_min_child_area_ratio: float = 0.15
+    watershed_min_coverage_ratio: float = 0.80
 
     def __post_init__(self) -> None:
         self.validate()
@@ -134,6 +141,64 @@ class MaskConfig:
         if not (0 <= bp_thresh <= 255):
             raise ConfigError(
                 f"backproj_threshold must be in [0, 255], got {bp_thresh}"
+            )
+
+        ws_area_factor = _require_finite_float(
+            self.watershed_area_factor, "watershed_area_factor"
+        )
+        if ws_area_factor <= 1.0:
+            raise ConfigError(
+                f"watershed_area_factor must be > 1.0, got {ws_area_factor}"
+            )
+
+        ws_solidity = _require_finite_float(
+            self.watershed_solidity_threshold, "watershed_solidity_threshold"
+        )
+        if not (0.0 < ws_solidity <= 1.0):
+            raise ConfigError(
+                f"watershed_solidity_threshold must be in (0.0, 1.0], got {ws_solidity}"
+            )
+
+        ws_peak = _require_finite_float(
+            self.watershed_peak_ratio, "watershed_peak_ratio"
+        )
+        if not (0.1 <= ws_peak < 0.95):
+            raise ConfigError(
+                f"watershed_peak_ratio must be in [0.1, 0.95), got {ws_peak}"
+            )
+
+        ws_min_dist = _require_finite_float(
+            self.watershed_min_peak_distance_ratio,
+            "watershed_min_peak_distance_ratio",
+        )
+        if not (0.2 <= ws_min_dist <= 2.0):
+            raise ConfigError(
+                "watershed_min_peak_distance_ratio must be in [0.2, 2.0], "
+                f"got {ws_min_dist}"
+            )
+
+        ws_neck = _require_finite_float(
+            self.watershed_neck_valley_ratio, "watershed_neck_valley_ratio"
+        )
+        if not (0.2 <= ws_neck < 1.0):
+            raise ConfigError(
+                f"watershed_neck_valley_ratio must be in [0.2, 1.0), got {ws_neck}"
+            )
+
+        ws_child_min = _require_finite_float(
+            self.watershed_min_child_area_ratio, "watershed_min_child_area_ratio"
+        )
+        if not (0.0 < ws_child_min < 0.5):
+            raise ConfigError(
+                f"watershed_min_child_area_ratio must be in (0.0, 0.5), got {ws_child_min}"
+            )
+
+        ws_cov = _require_finite_float(
+            self.watershed_min_coverage_ratio, "watershed_min_coverage_ratio"
+        )
+        if not (0.5 <= ws_cov <= 1.0):
+            raise ConfigError(
+                f"watershed_min_coverage_ratio must be in [0.5, 1.0], got {ws_cov}"
             )
 
 

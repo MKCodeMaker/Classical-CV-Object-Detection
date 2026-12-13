@@ -595,6 +595,8 @@ def search_candidates(
             "border_coherent": bg_estimate.is_coherent,
             "occupancy_ratio": primary_occupancy,
             "reference_support_px": primary_support_px,
+            "is_blank_scene": is_blank_frame,
+            "valid_classification_input": (not is_blank_frame) and len(primary_candidates) > 0,
             "fallback_triggered": False,
         }
         return SegmentationResult(
@@ -624,6 +626,8 @@ def search_candidates(
     fb_diag["kernel_size"] = kernel_size
     fb_diag["border_mad_lab"] = bg_estimate.mad_lab
     fb_diag["border_coherent"] = bg_estimate.is_coherent
+    fb_diag["is_blank_scene"] = False
+    fb_diag["valid_classification_input"] = fb_reliable and len(fb_candidates) > 0
     fb_diag["fallback_triggered"] = True
     fb_diag["fallback_reason"] = fallback_reason
 
@@ -640,6 +644,325 @@ def search_candidates(
         reference_masks=fb_refs,
         foreground_mask=fb_mask,
         diagnostics=fb_diag,
+    )
+
+
+def _compute_solidity(contour: np.ndarray, area_px: int) -> float:
+    """Compute contour solidity (area / convex hull area) in [0, 1]."""
+    hull = cv2.convexHull(contour)
+    hull_area = float(cv2.contourArea(hull))
+    if hull_area <= 0.0:
+        return 1.0
+    return min(1.0, float(area_px) / hull_area)
+
+
+def _has_valley_between(
+    dist_map: np.ndarray,
+    p1: tuple[int, int],
+    p2: tuple[int, int],
+    valley_ratio: float,
+) -> bool:
+    """Return True if the distance map dips sufficiently between two peak coordinates."""
+    d1 = float(dist_map[p1[1], p1[0]])
+    d2 = float(dist_map[p2[1], p2[0]])
+    ref_peak = min(d1, d2)
+    if ref_peak <= 0.0:
+        return False
+
+    steps = max(12, int(round(np.hypot(p2[0] - p1[0], p2[1] - p1[1]))))
+    xs = np.round(np.linspace(p1[0], p2[0], steps)).astype(int)
+    ys = np.round(np.linspace(p1[1], p2[1], steps)).astype(int)
+    xs = np.clip(xs, 0, dist_map.shape[1] - 1)
+    ys = np.clip(ys, 0, dist_map.shape[0] - 1)
+    line_min = float(dist_map[ys, xs].min())
+    return line_min < valley_ratio * ref_peak
+
+
+def _find_credible_distance_peaks(
+    crop_fg: np.ndarray,
+    dist_map: np.ndarray,
+    mask_config: MaskConfig,
+) -> list[tuple[int, int, float]]:
+    """Find scale-aware, valley-separated distance-transform peaks inside crop_fg."""
+    dist_smooth = cv2.GaussianBlur(dist_map, (3, 3), sigmaX=0.0)
+    max_dist = float(dist_smooth.max())
+    if max_dist < 4.0:
+        return []
+
+    nms_radius = max(
+        3, int(round(max_dist * mask_config.watershed_min_peak_distance_ratio))
+    )
+    nms_size = 2 * nms_radius + 1
+    nms_kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (nms_size, nms_size))
+    dilated = cv2.dilate(dist_smooth, nms_kernel)
+
+    peak_thresh = mask_config.watershed_peak_ratio * max_dist
+    local_max = (
+        (dist_smooth >= dilated - 1e-4)
+        & (dist_map >= peak_thresh)
+        & (crop_fg > 0)
+    ).astype(np.uint8)
+
+    num_labels, _, _, centroids = cv2.connectedComponentsWithStats(
+        local_max, connectivity=8
+    )
+    raw_peaks: list[tuple[int, int, float]] = []
+    h, w = crop_fg.shape
+    for comp_idx in range(1, num_labels):
+        cx = int(np.clip(round(float(centroids[comp_idx][0])), 0, w - 1))
+        cy = int(np.clip(round(float(centroids[comp_idx][1])), 0, h - 1))
+        if crop_fg[cy, cx] == 0:
+            continue
+        raw_peaks.append((cx, cy, float(dist_map[cy, cx])))
+
+    raw_peaks.sort(key=lambda item: item[2], reverse=True)
+    min_spacing = max(6.0, max_dist * mask_config.watershed_min_peak_distance_ratio)
+
+    selected: list[tuple[int, int, float]] = []
+    for px, py, pval in raw_peaks:
+        keep = True
+        for sx, sy, _ in selected:
+            if np.hypot(px - sx, py - sy) < min_spacing:
+                keep = False
+                break
+            if not _has_valley_between(
+                dist_map, (px, py), (sx, sy), mask_config.watershed_neck_valley_ratio
+            ):
+                keep = False
+                break
+        if keep:
+            selected.append((px, py, pval))
+
+    return selected
+
+
+def _split_single_candidate(
+    ctx: ImageContext,
+    cand: CandidateRegion,
+    mask_config: MaskConfig,
+    min_area_px: int,
+) -> tuple[list[CandidateRegion], str | None]:
+    """Attempt conditional watershed separation on a candidate-local padded crop."""
+    bx, by, bw, bh = cand.bbox_working
+    pad = 4
+    x0 = max(0, bx - pad)
+    y0 = max(0, by - pad)
+    x1 = min(ctx.work_width, bx + bw + pad)
+    y1 = min(ctx.work_height, by + bh + pad)
+    crop_w = x1 - x0
+    crop_h = y1 - y0
+
+    crop_fg = np.zeros((crop_h, crop_w), dtype=np.uint8)
+    off_x = bx - x0
+    off_y = by - y0
+    crop_fg[off_y : off_y + bh, off_x : off_x + bw] = cand.mask
+
+    # Pad 1px zero border around crop_fg so frame-edge regions keep valid distance values.
+    padded_fg = cv2.copyMakeBorder(crop_fg, 1, 1, 1, 1, cv2.BORDER_CONSTANT, value=0)
+    dist_map = cv2.distanceTransform(padded_fg, cv2.DIST_L2, 5)[1:-1, 1:-1]
+
+    peaks = _find_credible_distance_peaks(crop_fg, dist_map, mask_config)
+    if len(peaks) < 2:
+        return [cand], (
+            f"Candidate #{cand.candidate_id} retained unsplit: fewer than 2 credible "
+            "separated distance peaks."
+        )
+
+    bg_kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3))
+    sure_bg = cv2.dilate(crop_fg, bg_kernel, iterations=2)
+
+    markers = np.zeros((crop_h, crop_w), dtype=np.int32)
+    markers[sure_bg == 0] = 1
+    for idx, (px, py, pdist) in enumerate(peaks):
+        seed_r = max(2, int(round(0.25 * pdist)))
+        seed_mask = np.zeros((crop_h, crop_w), dtype=np.uint8)
+        cv2.circle(seed_mask, (px, py), seed_r, 255, -1)
+        seed_mask = cv2.bitwise_and(seed_mask, crop_fg)
+        # Prevent overlap with existing markers if radii are tight.
+        markers[(seed_mask > 0) & (markers == 0)] = idx + 2
+
+    crop_bgr = ctx.working_blurred_bgr[y0:y1, x0:x1].copy()
+    cv2.watershed(crop_bgr, markers)
+
+    min_child_area = max(
+        min_area_px, int(round(cand.area_px * mask_config.watershed_min_child_area_ratio))
+    )
+    children: list[CandidateRegion] = []
+    occupied = np.zeros((crop_h, crop_w), dtype=np.uint8)
+    covered_area = 0
+
+    for idx in range(len(peaks)):
+        label_id = idx + 2
+        inst_mask = ((markers == label_id) & (crop_fg > 0)).astype(np.uint8) * 255
+        if int(np.count_nonzero(inst_mask)) < min_child_area:
+            continue
+
+        contours, _ = cv2.findContours(
+            inst_mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE
+        )
+        if not contours:
+            continue
+        main_contour = max(contours, key=cv2.contourArea)
+        cx, cy, cw, ch = cv2.boundingRect(main_contour)
+        if cw < 4 or ch < 4:
+            continue
+
+        local_poly = np.zeros((ch, cw), dtype=np.uint8)
+        shifted_local = main_contour - np.array([[[cx, cy]]], dtype=main_contour.dtype)
+        cv2.drawContours(local_poly, [shifted_local], -1, 255, thickness=cv2.FILLED)
+        child_mask = cv2.bitwise_and(inst_mask[cy : cy + ch, cx : cx + cw], local_poly)
+        child_area = int(np.count_nonzero(child_mask))
+        if child_area < min_child_area:
+            continue
+
+        # Check non-overlap against already accepted children in crop coordinates.
+        child_crop_mask = np.zeros((crop_h, crop_w), dtype=np.uint8)
+        child_crop_mask[cy : cy + ch, cx : cx + cw] = child_mask
+        if int(np.count_nonzero(cv2.bitwise_and(occupied, child_crop_mask))) > 0:
+            return [cand], (
+                f"Candidate #{cand.candidate_id} retained unsplit: child masks overlapped."
+            )
+        occupied = cv2.bitwise_or(occupied, child_crop_mask)
+        covered_area += child_area
+
+        work_box = (x0 + cx, y0 + cy, cw, ch)
+        work_contour = main_contour + np.array([[[x0, y0]]], dtype=main_contour.dtype)
+        children.append(
+            CandidateRegion(
+                candidate_id=0,
+                bbox_working=work_box,
+                mask=child_mask,
+                contour=work_contour,
+                area_px=child_area,
+                source_path=cand.source_path,
+                was_split=True,
+            )
+        )
+
+    coverage_ratio = float(covered_area) / float(max(1, cand.area_px))
+    if len(children) < 2 or coverage_ratio < mask_config.watershed_min_coverage_ratio:
+        return [cand], (
+            f"Candidate #{cand.candidate_id} retained unsplit: implausible split "
+            f"(children={len(children)}, coverage={coverage_ratio:.2f})."
+        )
+
+    children.sort(key=lambda c: (c.bbox_working[1], c.bbox_working[0]))
+    return children, None
+
+
+def split_merged_candidates(
+    ctx: ImageContext,
+    seg_result: SegmentationResult,
+    mask_config: MaskConfig,
+) -> SegmentationResult:
+    """Conditionally split suspected merged candidates using distance-transform watershed."""
+    mask_config.validate()
+
+    if seg_result.diagnostics.get("is_blank_scene") or not seg_result.candidates:
+        diagnostics = dict(seg_result.diagnostics)
+        diagnostics["watershed"] = {
+            "attempted": 0,
+            "split_parents": 0,
+            "children_created": 0,
+            "retained_on_failure": 0,
+            "skipped_isolated": 0,
+        }
+        return SegmentationResult(
+            candidates=seg_result.candidates,
+            search_path=seg_result.search_path,
+            reliable=seg_result.reliable,
+            warnings=seg_result.warnings,
+            background_estimate=seg_result.background_estimate,
+            reference_masks=seg_result.reference_masks,
+            foreground_mask=seg_result.foreground_mask,
+            diagnostics=diagnostics,
+        )
+
+    img_area = ctx.work_width * ctx.work_height
+    min_area_px = max(16, int(round(img_area * mask_config.min_area_ratio)))
+    min_ref_area = min(
+        (ref_fg.area_px for ref_fg in seg_result.reference_masks if ref_fg.area_px > 0),
+        default=0,
+    )
+
+    updated_candidates: list[CandidateRegion] = []
+    warnings = list(seg_result.warnings)
+    attempted = 0
+    split_parents = 0
+    children_created = 0
+    retained_on_failure = 0
+    skipped_isolated = 0
+
+    for cand in seg_result.candidates:
+        solidity = _compute_solidity(cand.contour, cand.area_px)
+        area_suspected = (
+            min_ref_area > 0
+            and cand.area_px >= mask_config.watershed_area_factor * min_ref_area
+        )
+        concavity_suspected = solidity < mask_config.watershed_solidity_threshold
+        large_enough = cand.area_px >= 2 * min_area_px
+
+        if not (large_enough and (area_suspected or concavity_suspected)):
+            skipped_isolated += 1
+            updated_candidates.append(cand)
+            continue
+
+        attempted += 1
+        split_list, warn = _split_single_candidate(ctx, cand, mask_config, min_area_px)
+        if warn is not None:
+            retained_on_failure += 1
+            warnings.append(warn)
+            updated_candidates.append(
+                CandidateRegion(
+                    candidate_id=cand.candidate_id,
+                    bbox_working=cand.bbox_working,
+                    mask=cand.mask,
+                    contour=cand.contour,
+                    area_px=cand.area_px,
+                    source_path=cand.source_path,
+                    was_split=False,
+                    split_warning=warn,
+                )
+            )
+        else:
+            split_parents += 1
+            children_created += len(split_list)
+            updated_candidates.extend(split_list)
+
+    updated_candidates.sort(key=lambda c: (c.bbox_working[1], c.bbox_working[0]))
+    reindexed = tuple(
+        CandidateRegion(
+            candidate_id=idx,
+            bbox_working=c.bbox_working,
+            mask=c.mask,
+            contour=c.contour,
+            area_px=c.area_px,
+            source_path=c.source_path,
+            was_split=c.was_split,
+            split_warning=c.split_warning,
+        )
+        for idx, c in enumerate(updated_candidates, start=1)
+    )
+
+    diagnostics = dict(seg_result.diagnostics)
+    diagnostics["retained_candidates"] = len(reindexed)
+    diagnostics["watershed"] = {
+        "attempted": attempted,
+        "split_parents": split_parents,
+        "children_created": children_created,
+        "retained_on_failure": retained_on_failure,
+        "skipped_isolated": skipped_isolated,
+    }
+
+    return SegmentationResult(
+        candidates=reindexed,
+        search_path=seg_result.search_path,
+        reliable=seg_result.reliable,
+        warnings=tuple(warnings),
+        background_estimate=seg_result.background_estimate,
+        reference_masks=seg_result.reference_masks,
+        foreground_mask=seg_result.foreground_mask,
+        diagnostics=diagnostics,
     )
 
 

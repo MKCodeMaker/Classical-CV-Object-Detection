@@ -82,6 +82,13 @@ class TestMaskConfig(unittest.TestCase):
             {"max_area_ratio": 1.2},
             {"backproj_threshold": -1},
             {"backproj_threshold": 256},
+            {"watershed_area_factor": 1.0},
+            {"watershed_solidity_threshold": 0.0},
+            {"watershed_peak_ratio": 0.05},
+            {"watershed_min_peak_distance_ratio": 0.1},
+            {"watershed_neck_valley_ratio": 1.0},
+            {"watershed_min_child_area_ratio": 0.5},
+            {"watershed_min_coverage_ratio": 0.4},
         ]
         for kwargs in invalid_cases:
             with self.subTest(kwargs=kwargs):

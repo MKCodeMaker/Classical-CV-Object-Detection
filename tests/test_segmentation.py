@@ -20,6 +20,7 @@ from src.segmentation import (
     extract_reference_foreground,
     render_segmentation_debug,
     search_candidates,
+    split_merged_candidates,
 )
 
 
@@ -362,12 +363,149 @@ class TestSegmentationFallbackAndDiagnostics(unittest.TestCase):
             )
             self.assertEqual(proc.returncode, 0, msg=proc.stderr)
             payload = json.loads(proc.stdout)
-            self.assertEqual(payload["stage"], "step3_segmentation_diagnostics")
+            self.assertEqual(payload["stage"], "step4_segmentation_watershed_diagnostics")
             self.assertEqual(payload["search_path"], "border_lab")
             self.assertTrue(payload["reliable"])
             self.assertEqual(len(payload["candidates"]), 2)
+            self.assertIn("watershed", payload["diagnostics"])
             self.assertIn("debug_artifacts", payload)
             self.assertTrue(Path(payload["debug_artifacts"]["foreground_mask"]).is_file())
+
+
+class TestConditionalWatershed(unittest.TestCase):
+    """Verify Step 4 conditional separation of touching objects."""
+
+    def test_touching_round_objects_split_into_nonoverlapping_children(self) -> None:
+        img = np.full((320, 420, 3), (235, 235, 235), dtype=np.uint8)
+        # Two touching circles forming one merged foreground component + one isolated circle.
+        cv2.circle(img, (110, 150), 42, (30, 50, 210), -1)
+        cv2.circle(img, (175, 150), 42, (30, 50, 210), -1)
+        cv2.circle(img, (325, 150), 42, (30, 170, 230), -1)
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            _, ctx, refs = _write_and_prepare(
+                tmpdir,
+                "touching.png",
+                img,
+                roi1=(65, 105, 90, 90),
+                roi2=(280, 105, 90, 90),
+            )
+            cfg = MaskConfig()
+            raw_res = search_candidates(ctx, refs, cfg, FeatureConfig())
+            self.assertEqual(len(raw_res.candidates), 2)
+
+            split_res = split_merged_candidates(ctx, raw_res, cfg)
+            ws_diag = split_res.diagnostics["watershed"]
+            self.assertEqual(ws_diag["attempted"], 1)
+            self.assertEqual(ws_diag["skipped_isolated"], 1)
+            self.assertEqual(ws_diag["split_parents"], 1)
+            self.assertEqual(ws_diag["children_created"], 2)
+            self.assertEqual(len(split_res.candidates), 3)
+
+            # Verify child masks are non-overlapping, within bounds, and cover parent.
+            canvas = np.zeros((ctx.work_height, ctx.work_width), dtype=np.uint8)
+            split_children = [c for c in split_res.candidates if c.was_split]
+            self.assertEqual(len(split_children), 2)
+
+            centers = []
+            for child in split_children:
+                x, y, w, h = child.bbox_working
+                self.assertGreaterEqual(x, 0)
+                self.assertGreaterEqual(y, 0)
+                self.assertLessEqual(x + w, ctx.work_width)
+                self.assertLessEqual(y + h, ctx.work_height)
+                self.assertEqual(child.mask.shape, (h, w))
+
+                placed = np.zeros_like(canvas)
+                placed[y : y + h, x : x + w] = child.mask
+                self.assertEqual(int(np.count_nonzero(cv2.bitwise_and(canvas, placed))), 0)
+                canvas = cv2.bitwise_or(canvas, placed)
+
+                ys, xs = np.nonzero(child.mask)
+                centers.append((x + float(xs.mean()), y + float(ys.mean())))
+
+            centers.sort(key=lambda pt: pt[0])
+            self.assertLess(abs(centers[0][0] - 110.0), 12.0)
+            self.assertLess(abs(centers[1][0] - 175.0), 12.0)
+
+    def test_isolated_round_and_elongated_objects_not_spuriously_split(self) -> None:
+        img = np.full((360, 480, 3), (235, 235, 235), dtype=np.uint8)
+        # 1) Isolated small circle (reference 1)
+        cv2.circle(img, (75, 110), 28, (210, 70, 30), -1)
+        # 2) Isolated elongated rotated rectangle (larger than small circle)
+        rect_pts = cv2.boxPoints(((260, 115), (140, 38), 20.0)).astype(np.int32)
+        cv2.fillPoly(img, [rect_pts], (40, 175, 45))
+        # 3) Isolated elongated ellipse
+        cv2.ellipse(img, (240, 260), (70, 22), -15.0, 0, 360, (40, 175, 45), -1)
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            _, ctx, refs = _write_and_prepare(
+                tmpdir,
+                "elongated.png",
+                img,
+                roi1=(40, 75, 70, 70),
+                roi2=(160, 210, 160, 100),
+            )
+            cfg = MaskConfig()
+            raw_res = search_candidates(ctx, refs, cfg, FeatureConfig())
+            self.assertEqual(len(raw_res.candidates), 3)
+
+            split_res = split_merged_candidates(ctx, raw_res, cfg)
+            self.assertEqual(len(split_res.candidates), 3)
+            self.assertEqual(split_res.diagnostics["watershed"]["split_parents"], 0)
+            self.assertTrue(all(not c.was_split for c in split_res.candidates))
+
+    def test_weak_or_implausible_markers_retain_original_with_warning(self) -> None:
+        img = np.full((320, 420, 3), (235, 235, 235), dtype=np.uint8)
+        # Concave C-shaped arc (low solidity triggers split attempt, single thick lobe or
+        # weak split validation fails strict coverage/peak check -> retained unsplit).
+        cv2.circle(img, (100, 150), 30, (210, 70, 30), -1)
+        cv2.ellipse(img, (270, 160), (55, 55), 0, 40, 320, (30, 160, 220), 22)
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            _, ctx, refs = _write_and_prepare(
+                tmpdir,
+                "concave.png",
+                img,
+                roi1=(65, 115, 70, 70),
+                roi2=(200, 95, 140, 130),
+            )
+            # Make coverage check unreachable so even if peaks exist, validation rejects split.
+            cfg = MaskConfig(watershed_min_coverage_ratio=0.999)
+            raw_res = search_candidates(ctx, refs, cfg, FeatureConfig())
+            self.assertEqual(len(raw_res.candidates), 2)
+
+            split_res = split_merged_candidates(ctx, raw_res, cfg)
+            self.assertEqual(len(split_res.candidates), 2)
+            self.assertEqual(split_res.diagnostics["watershed"]["split_parents"], 0)
+            self.assertGreaterEqual(
+                split_res.diagnostics["watershed"]["retained_on_failure"], 1
+            )
+            self.assertTrue(
+                any(c.split_warning is not None for c in split_res.candidates)
+            )
+            self.assertTrue(
+                any("retained unsplit" in w for w in split_res.warnings)
+            )
+
+    def test_blank_scene_not_valid_classification_input_and_no_watershed(self) -> None:
+        blank = np.full((300, 400, 3), (220, 220, 220), dtype=np.uint8)
+        with tempfile.TemporaryDirectory() as tmpdir:
+            _, ctx, refs = _write_and_prepare(
+                tmpdir,
+                "blank_ws.png",
+                blank,
+                roi1=(40, 70, 90, 90),
+                roi2=(240, 70, 90, 90),
+            )
+            cfg = MaskConfig()
+            raw_res = search_candidates(ctx, refs, cfg, FeatureConfig())
+            split_res = split_merged_candidates(ctx, raw_res, cfg)
+
+            self.assertEqual(len(split_res.candidates), 0)
+            self.assertTrue(split_res.diagnostics["is_blank_scene"])
+            self.assertFalse(split_res.diagnostics["valid_classification_input"])
+            self.assertEqual(split_res.diagnostics["watershed"]["attempted"], 0)
 
 
 if __name__ == "__main__":

@@ -284,7 +284,7 @@ class TestCliStepTwoIntegration(unittest.TestCase):
             self.assertEqual(before_sha, after_sha)
 
             payload = json.loads(proc.stdout)
-            self.assertEqual(payload["stage"], "step3_segmentation_diagnostics")
+            self.assertEqual(payload["stage"], "step4_segmentation_watershed_diagnostics")
             self.assertEqual(payload["image"]["original_size"], [800, 600])
             self.assertEqual(payload["image"]["working_size"], [400, 300])
             self.assertEqual(payload["references"][0]["label"], "Item1")

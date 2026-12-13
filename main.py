@@ -22,6 +22,7 @@ from src.segmentation import (
     SegmentationError,
     render_segmentation_debug,
     search_candidates,
+    split_merged_candidates,
 )
 
 
@@ -31,8 +32,8 @@ def build_parser() -> argparse.ArgumentParser:
         prog="main.py",
         description=(
             "Model-free classical computer vision object detection prototype "
-            "(Step 3: image input, ROI selection, and class-agnostic candidate search; "
-            "watershed splitting and matching pending)."
+            "(Step 4: image input, ROI selection, candidate search, and conditional "
+            "watershed separation; descriptors and matching pending)."
         ),
     )
     parser.add_argument(
@@ -137,7 +138,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 2
 
     try:
-        seg_result = search_candidates(ctx, references, config.mask, config.features)
+        raw_seg_result = search_candidates(ctx, references, config.mask, config.features)
+        seg_result = split_merged_candidates(ctx, raw_seg_result, config.mask)
         debug_paths: dict[str, str] = {}
         if args.debug_segmentation:
             rendered = render_segmentation_debug(ctx, seg_result, args.output_dir)
@@ -147,7 +149,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 1
 
     metadata = build_input_metadata(ctx, references)
-    metadata["stage"] = "step3_segmentation_diagnostics"
+    metadata["stage"] = "step4_segmentation_watershed_diagnostics"
     metadata["search_path"] = seg_result.search_path
     metadata["reliable"] = seg_result.reliable
     metadata["warnings"] = list(seg_result.warnings)
@@ -161,10 +163,15 @@ def main(argv: Sequence[str] | None = None) -> int:
     ]
     if debug_paths:
         metadata["debug_artifacts"] = debug_paths
-    metadata["note"] = (
-        "Class-agnostic candidate search complete; conditional watershed separation "
-        "(Step 4) and feature matching (Steps 5-6) are not yet implemented."
-    )
+    if seg_result.diagnostics.get("is_blank_scene"):
+        metadata["note"] = (
+            "Blank scene: zero candidates extracted (not valid classification input)."
+        )
+    else:
+        metadata["note"] = (
+            "Class-agnostic candidate search and conditional watershed separation "
+            "complete; descriptors (Step 5) and matching (Step 6) are not yet implemented."
+        )
     print(json.dumps(metadata, indent=2))
     return 0
 

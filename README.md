@@ -11,17 +11,17 @@ Lightweight, CPU-only prototype for **model-free object detection using classica
   - **No hardcoded counts, positions, dimensions, class colours, or apple/orange-specific rules.**
 - **Reference Initialization Disclosure:** Because there is no labelled training dataset, the prototype requires manual selection of **one representative example per category from the same input photograph** (via `cv2.selectROI` interactively, or explicit `--roi1` / `--roi2` pixel rectangles for reproducible headless runs).
 
-## Project Status (Step 3 — Classical Object Search & Candidate Extraction)
+## Project Status (Step 4 — Conditional Watershed Segmentation)
 
 | Stage / Component | Status | Notes |
 | --- | --- | --- |
 | Project layout, `.gitignore`, `requirements.txt` | **Implemented (Step 1)** | Minimal prototype structure and pinned tested dependencies |
-| Centralized validated configuration (`src/config.py`) | **Implemented (Step 1)** | Scale, mask, feature, and provisional scoring defaults with validation |
+| Centralized validated configuration (`src/config.py`) | **Implemented (Step 1)** | Scale, mask, feature, watershed, and provisional scoring defaults with validation |
 | Image I/O, working scale, ROI selection (`src/image_io.py`) | **Implemented (Step 2)** | BGR loading, bounded resize, blurred HSV/Lab/Gray, headless & interactive ROIs |
 | Background Lab mask & back-projection fallback (`src/segmentation.py`) | **Implemented (Step 3)** | Border Lab search, ROI foreground isolation, back-projection fallback, debug overlays |
-| CLI `--help` & Step 3 diagnostic mode (`main.py`) | **Implemented (Step 3)** | Outputs unlabelled candidate diagnostics (optional `--debug-segmentation`) |
-| Configuration, image/ROI & segmentation tests (`tests/`) | **Implemented (Step 3)** | `unittest` suite covering config, coordinate mapping, ROIs, and segmentation |
-| Conditional distance-transform + watershed splitting | **Planned (Step 4)** | Not yet implemented |
+| Conditional distance-transform + watershed splitting (`src/segmentation.py`) | **Implemented (Step 4)** | Candidate-local distance peaks, valley checks, `cv2.watershed`, validation & fallback |
+| CLI `--help` & Step 4 diagnostic mode (`main.py`) | **Implemented (Step 4)** | Outputs unlabelled candidate + split diagnostics (optional `--debug-segmentation`) |
+| Configuration, image/ROI & segmentation/watershed tests (`tests/`) | **Implemented (Step 4)** | `unittest` suite covering config, coordinate mapping, ROIs, search, and watershed |
 | Masked HSV, shape, and texture descriptors (`src/features.py`) | **Planned (Step 5)** | Not yet implemented |
 | Similarity matching, reconciliation, visualization (`src/matching.py`, `src/visualization.py`) | **Planned (Step 6)** | Not yet implemented |
 | Real-photo evaluation & CPU-only benchmark | **Planned (Step 7)** | Requires owner-supplied demonstration photograph |
@@ -133,4 +133,4 @@ Step 3 diagnostic search example (outputs unlabelled candidates and optional deb
 python main.py --image data/your_photo.jpg --labels CategoryA CategoryB --roi1 100 120 150 150 --roi2 400 130 160 160 --debug-segmentation --output-dir outputs/debug_step3
 ```
 
-> **Note:** Step 3 performs class-agnostic candidate search (and colour-back-projection fallback when primary border estimation is unreliable). Conditional watershed splitting (Step 4), handcrafted descriptors (Step 5), and matching (Step 6) remain pending.
+> **Note:** Step 4 performs class-agnostic candidate search and conditional watershed separation of suspected merged regions. Handcrafted descriptors (Step 5) and similarity matching (Step 6) remain pending.
