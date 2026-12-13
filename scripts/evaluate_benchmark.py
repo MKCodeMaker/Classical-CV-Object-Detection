@@ -282,7 +282,8 @@ def run_cpu_benchmark(
             "counts": last_summary[1],
             "unknown_count": last_summary[2],
             "total_detections": last_summary[0],
-            "peak_rss_mb": _get_peak_rss_mb(),
+            "process_peak_rss_mb": _get_peak_rss_mb(),
+            "memory_scope": "cumulative_process_wide_peak_working_set",
         }
     finally:
         cv2.setNumThreads(prev_threads)
@@ -292,6 +293,7 @@ def evaluate_image_case(
     case_name: str,
     case_spec: dict[str, Any],
     output_dir: Path,
+    max_dim: int | None = None,
 ) -> dict[str, Any]:
     """Run full pipeline and IoU >= 0.50 ground-truth evaluation on one image."""
     image_path = PROJECT_ROOT / case_spec["image_path"]
@@ -300,7 +302,11 @@ def evaluate_image_case(
     roi2 = case_spec["rois"]["roi2"]
     gt = case_spec["ground_truth"]
 
-    config = PipelineConfig()
+    config = (
+        PipelineConfig(scale=ScaleConfig(max_working_dim=max_dim))
+        if max_dim is not None
+        else PipelineConfig()
+    )
     t_io = time.perf_counter()
     ctx = prepare_image_context(image_path, config.scale)
     image_io_ms = (time.perf_counter() - t_io) * 1000.0
@@ -345,6 +351,8 @@ def evaluate_image_case(
     )
     return {
         "case": case_name,
+        "role": case_spec.get("role", "evaluation"),
+        "max_working_dim": config.scale.max_working_dim,
         "image_filename": image_path.name,
         "search_path": seg.search_path,
         "reliable": seg.reliable,
@@ -383,6 +391,11 @@ def main() -> int:
     )
     parser.add_argument("--warmup", type=int, default=3)
     parser.add_argument("--runs", type=int, default=20)
+    parser.add_argument(
+        "--skip-benchmarks",
+        action="store_true",
+        help="Run IoU evaluations only without repeating CPU benchmark loops.",
+    )
     args = parser.parse_args()
 
     gt_doc = json.loads(args.ground_truth.read_text(encoding="utf-8"))
@@ -393,41 +406,49 @@ def main() -> int:
         evaluations[case_name] = evaluate_image_case(
             case_name, case_spec, args.output_dir / case_name
         )
-
-    primary_spec = gt_doc["images"]["demo2"]
-    primary_img = PROJECT_ROOT / primary_spec["image_path"]
-    benchmarks = [
-        run_cpu_benchmark(
-            primary_img,
-            primary_spec["labels"],
-            primary_spec["rois"]["roi1"],
-            primary_spec["rois"]["roi2"],
-            max_dim=1024,
-            num_threads=None,
-            warmup_runs=args.warmup,
-            measured_runs=args.runs,
-        ),
-        run_cpu_benchmark(
-            primary_img,
-            primary_spec["labels"],
-            primary_spec["rois"]["roi1"],
-            primary_spec["rois"]["roi2"],
+        evaluations[f"{case_name}_640px"] = evaluate_image_case(
+            f"{case_name}_640px",
+            case_spec,
+            args.output_dir / f"{case_name}_640px",
             max_dim=640,
-            num_threads=None,
-            warmup_runs=args.warmup,
-            measured_runs=args.runs,
-        ),
-        run_cpu_benchmark(
-            primary_img,
-            primary_spec["labels"],
-            primary_spec["rois"]["roi1"],
-            primary_spec["rois"]["roi2"],
-            max_dim=1024,
-            num_threads=2,
-            warmup_runs=args.warmup,
-            measured_runs=args.runs,
-        ),
-    ]
+        )
+
+    benchmarks: list[dict[str, Any]] = []
+    if not args.skip_benchmarks:
+        primary_spec = gt_doc["images"]["demo1"]
+        primary_img = PROJECT_ROOT / primary_spec["image_path"]
+        benchmarks = [
+            run_cpu_benchmark(
+                primary_img,
+                primary_spec["labels"],
+                primary_spec["rois"]["roi1"],
+                primary_spec["rois"]["roi2"],
+                max_dim=1024,
+                num_threads=None,
+                warmup_runs=args.warmup,
+                measured_runs=args.runs,
+            ),
+            run_cpu_benchmark(
+                primary_img,
+                primary_spec["labels"],
+                primary_spec["rois"]["roi1"],
+                primary_spec["rois"]["roi2"],
+                max_dim=640,
+                num_threads=None,
+                warmup_runs=args.warmup,
+                measured_runs=args.runs,
+            ),
+            run_cpu_benchmark(
+                primary_img,
+                primary_spec["labels"],
+                primary_spec["rois"]["roi1"],
+                primary_spec["rois"]["roi2"],
+                max_dim=1024,
+                num_threads=2,
+                warmup_runs=args.warmup,
+                measured_runs=args.runs,
+            ),
+        ]
 
     report = {
         "environment": {
@@ -444,6 +465,8 @@ def main() -> int:
         "note": (
             "Single-photo evaluation results only (not a generalization claim). "
             + gt_doc["deviation_disclosure"]
+            + " process_peak_rss_mb reflects cumulative process-wide PeakWorkingSetSize, "
+            "not isolated per-configuration memory."
         ),
         "evaluations": evaluations,
         "cpu_benchmarks": benchmarks,

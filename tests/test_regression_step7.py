@@ -8,6 +8,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 import cv2
 import numpy as np
@@ -83,6 +84,49 @@ class TestStepSevenRegressionSuite(unittest.TestCase):
             self.assertTrue(seg.reliable)
             self.assertEqual(match_res.counts, {"PurpleSquare": 2, "LimeCircle": 2})
             self.assertEqual(match_res.unknown_count, 0)
+
+    def test_preserves_reliable_backproj_when_spatial_bg_fails_validation(self) -> None:
+        # Incoherent border with interior L spread > threshold and a low-saturation
+        # object so backproj_fallback runs and succeeds while spatial_bg_lab fails.
+        h, w = 320, 420
+        yy, xx = np.mgrid[0:h, 0:w].astype(np.float32)
+        bg = np.clip(195.0 - 45.0 * (yy / h), 140, 200).astype(np.uint8)
+        img = np.stack([bg, bg, bg], axis=2)
+        for x in range(0, w, 14):
+            c = (20, 20, 20) if (x // 14) % 2 == 0 else (240, 240, 240)
+            img[:20, x : x + 14] = c
+            img[-20:, x : x + 14] = c
+        # Vivid blue object + pale green low-saturation object (mean_S < 0.20, distinct hue)
+        cv2.circle(img, (110, 160), 38, (220, 60, 20), -1)
+        cv2.circle(img, (310, 160), 38, (105, 130, 105), -1)
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            path = Path(tmpdir) / "preserve_fb.png"
+            self.assertTrue(cv2.imwrite(str(path), img))
+            cfg = ScaleConfig(max_working_dim=512, min_roi_size=16)
+            ctx = prepare_image_context(path, cfg)
+            refs = select_references(
+                ctx,
+                ("Vivid", "LowSat"),
+                cfg,
+                roi1=(65, 115, 90, 90),
+                roi2=(265, 115, 90, 90),
+            )
+            empty_mask = np.zeros((ctx.work_height, ctx.work_width), dtype=np.uint8)
+            with patch(
+                "src.segmentation._run_spatial_bg_lab",
+                return_value=(empty_mask, (), (), {"occupancy_ratio": 0.0}, False, ("spatial failed",)),
+            ) as mock_sp:
+                res = search_candidates(ctx, refs, MaskConfig(backproj_threshold=20), FeatureConfig())
+                mock_sp.assert_called_once()
+
+            self.assertEqual(res.search_path, "backproj_fallback")
+            self.assertTrue(res.reliable)
+            self.assertEqual(len(res.candidates), 2)
+            self.assertTrue(
+                any("Retained reliable backproj_fallback" in w for w in res.warnings),
+                msg=f"Missing retention warning in {res.warnings}",
+            )
 
     def test_separated_non_fruit_touching_noisy_unknown_and_invalid_rois(self) -> None:
         # Non-fruit purple pentagons vs cyan triangles (with 2 touching circles/triangles + noise + unknown)

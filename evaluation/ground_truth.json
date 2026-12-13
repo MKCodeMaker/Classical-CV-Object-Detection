@@ -2,24 +2,8 @@
   "note": "Evaluation-only manual ground truth for local photographs (not used for training, tuning, or detection).",
   "deviation_disclosure": "Actual photos contain 4 Bowl and 3 Container instances (total 7), deviating from the original 4-5 per category prompt specification (Container has 3).",
   "images": {
-    "demo2": {
-      "image_path": "data/demo2.jpg.jpeg",
-      "labels": ["Bowl", "Container"],
-      "rois": {
-        "roi1": [830, 290, 740, 740],
-        "roi2": [1480, 1130, 630, 620]
-      },
-      "ground_truth": [
-        {"label": "Bowl", "bbox": [870, 330, 660, 660]},
-        {"label": "Bowl", "bbox": [2030, 475, 695, 695]},
-        {"label": "Bowl", "bbox": [615, 1445, 675, 650]},
-        {"label": "Bowl", "bbox": [2220, 1910, 710, 720]},
-        {"label": "Container", "bbox": [1520, 1170, 555, 540]},
-        {"label": "Container", "bbox": [2550, 1115, 605, 580]},
-        {"label": "Container", "bbox": [1445, 2220, 560, 565]}
-      ]
-    },
     "demo1": {
+      "role": "primary_successful_demonstration",
       "image_path": "data/demo1.jpg.jpeg",
       "labels": ["Bowl", "Container"],
       "rois": {
@@ -34,6 +18,24 @@
         {"label": "Container", "bbox": [1120, 1100, 370, 380]},
         {"label": "Container", "bbox": [2160, 1270, 400, 385]},
         {"label": "Container", "bbox": [1040, 1880, 370, 380]}
+      ]
+    },
+    "demo2": {
+      "role": "lighting_stress_test",
+      "image_path": "data/demo2.jpg.jpeg",
+      "labels": ["Bowl", "Container"],
+      "rois": {
+        "roi1": [830, 290, 740, 740],
+        "roi2": [1480, 1130, 630, 620]
+      },
+      "ground_truth": [
+        {"label": "Bowl", "bbox": [870, 330, 660, 660]},
+        {"label": "Bowl", "bbox": [2030, 475, 695, 695]},
+        {"label": "Bowl", "bbox": [615, 1445, 675, 650]},
+        {"label": "Bowl", "bbox": [2220, 1910, 710, 720]},
+        {"label": "Container", "bbox": [1520, 1170, 555, 540]},
+        {"label": "Container", "bbox": [2550, 1115, 605, 580]},
+        {"label": "Container", "bbox": [1445, 2220, 560, 565]}
       ]
     }
   }

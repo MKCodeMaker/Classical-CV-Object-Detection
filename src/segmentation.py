@@ -882,29 +882,35 @@ def search_candidates(
             kernel_size=kernel_size,
             initial_warnings=sp_warnings_init,
         )
-        sp_diag["kernel_size"] = kernel_size
-        sp_diag["border_mad_lab"] = bg_estimate.mad_lab
-        sp_diag["border_coherent"] = bg_estimate.is_coherent
-        sp_diag["interior_l_spread"] = interior_l_spread
-        sp_diag["expected_reference_count"] = len(references)
-        sp_diag["is_blank_scene"] = False
-        sp_diag["valid_classification_input"] = (
-            sp_rel and len(sp_cands) > 0 and len(sp_refs) == len(references)
-        )
-        sp_diag["fallback_triggered"] = True
-        sp_diag["fallback_reason"] = fallback_reason
-        final_sp_warnings = list(sp_warns)
-        if not sp_rel:
-            final_sp_warnings.append("Segmentation result marked unreliable.")
-        return SegmentationResult(
-            candidates=sp_cands,
-            search_path="spatial_bg_lab" if sp_refs else "unreliable",
-            reliable=sp_rel,
-            warnings=tuple(final_sp_warnings),
-            background_estimate=bg_estimate,
-            reference_masks=sp_refs,
-            foreground_mask=sp_mask,
-            diagnostics=sp_diag,
+        if sp_rel or not fb_reliable:
+            sp_diag["kernel_size"] = kernel_size
+            sp_diag["border_mad_lab"] = bg_estimate.mad_lab
+            sp_diag["border_coherent"] = bg_estimate.is_coherent
+            sp_diag["interior_l_spread"] = interior_l_spread
+            sp_diag["expected_reference_count"] = len(references)
+            sp_diag["is_blank_scene"] = False
+            sp_diag["valid_classification_input"] = (
+                sp_rel and len(sp_cands) > 0 and len(sp_refs) == len(references)
+            )
+            sp_diag["fallback_triggered"] = True
+            sp_diag["fallback_reason"] = fallback_reason
+            final_sp_warnings = list(sp_warns)
+            if not sp_rel:
+                final_sp_warnings.append("Segmentation result marked unreliable.")
+            return SegmentationResult(
+                candidates=sp_cands,
+                search_path="spatial_bg_lab" if sp_refs else "unreliable",
+                reliable=sp_rel,
+                warnings=tuple(final_sp_warnings),
+                background_estimate=bg_estimate,
+                reference_masks=sp_refs,
+                foreground_mask=sp_mask,
+                diagnostics=sp_diag,
+            )
+
+        fb_warnings = (
+            *fb_warnings,
+            "Retained reliable backproj_fallback after spatial_bg_lab failed validation.",
         )
 
     search_path = "backproj_fallback" if fb_refs else "unreliable"
