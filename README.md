@@ -18,13 +18,13 @@ Lightweight, CPU-only prototype for **model-free object detection using classica
 | Project layout, `.gitignore`, `requirements.txt` | **Implemented (Step 1)** | Minimal prototype structure and pinned tested dependencies |
 | Centralized validated configuration (`src/config.py`) | **Implemented (Step 1)** | Scale, mask, feature, watershed, and provisional scoring defaults with validation |
 | Image I/O, working scale, ROI selection (`src/image_io.py`) | **Implemented (Step 2)** | BGR loading, bounded resize, unblurred & blurred HSV/Lab/Gray, headless & interactive ROIs |
-| Background Lab mask & back-projection fallback (`src/segmentation.py`) | **Implemented (Step 3)** | Border Lab search, ROI foreground isolation, back-projection fallback, debug overlays |
+| Background Lab mask & back-projection fallback (`src/segmentation.py`) | **Implemented (Step 3/7)** | Border Lab search, ROI foreground isolation, back-projection & spatial illumination fallbacks |
 | Conditional distance-transform + watershed splitting (`src/segmentation.py`) | **Implemented (Step 4)** | Candidate-local distance peaks, valley checks, `cv2.watershed`, classification gate |
 | Masked HSV, shape, and texture descriptors (`src/features.py`) | **Implemented (Step 5)** | Shared reference/candidate 2D HSV, shape, and kernel-eroded interior Sobel/Laplacian |
 | Similarity matching, reconciliation, visualization (`src/matching.py`, `src/visualization.py`) | **Implemented (Step 6)** | Weighted heuristic similarity, `Unknown` rejection, mask reconciliation, `annotated.png` & `results.json` |
 | End-to-end CLI (`main.py`) | **Implemented (Step 6)** | Interactive and headless coordinate modes with separated timing measurements |
-| Full automated unit/integration test suite (`tests/`) | **Implemented (Step 6)** | `unittest` suite covering config, I/O, search, watershed, features, matching & CLI |
-| Real-photo evaluation & CPU-only benchmark | **Planned (Step 7)** | Requires owner-supplied demonstration photograph |
+| Real-photo evaluation & CPU-only benchmark (`scripts/evaluate_benchmark.py`, `evaluation/ground_truth.json`) | **Implemented (Step 7)** | IoU >= 0.50 evaluation, regression suite, and CPU warmup/20-run benchmark |
+| Full automated unit/regression test suite (`tests/`) | **Implemented (Step 7)** | `unittest` suite covering config, I/O, search, watershed, features, matching & Step 7 regressions |
 | Final verification & complete README | **Planned (Step 8)** | Not yet implemented |
 
 ## Planned Pipeline Architecture

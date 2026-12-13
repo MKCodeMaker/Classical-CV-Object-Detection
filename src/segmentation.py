@@ -392,6 +392,165 @@ def _check_reference_candidate_support(
     return overlap_by_label, unsupported
 
 
+def estimate_spatial_background_lab(working_lab: np.ndarray) -> np.ndarray:
+    """Estimate a smooth spatial Lab background surface via coarse median filtering."""
+    h, w = working_lab.shape[:2]
+    small = cv2.resize(working_lab, (64, 64), interpolation=cv2.INTER_AREA)
+    small_bg = cv2.medianBlur(small, 21)
+    return cv2.resize(small_bg, (w, h), interpolation=cv2.INTER_LINEAR).astype(
+        np.float32
+    )
+
+
+def _measure_interior_illumination_spread(working_lab: np.ndarray) -> tuple[np.ndarray, float]:
+    """Return coarse spatial Lab background map and P90-P10 L-channel spread in interior."""
+    h, w = working_lab.shape[:2]
+    small = cv2.resize(working_lab, (64, 64), interpolation=cv2.INTER_AREA)
+    small_bg = cv2.medianBlur(small, 21)
+    interior_l = small_bg[8:-8, 8:-8, 0].astype(np.float32)
+    l_spread = float(np.percentile(interior_l, 90) - np.percentile(interior_l, 10))
+    bg_map = cv2.resize(small_bg, (w, h), interpolation=cv2.INTER_LINEAR).astype(
+        np.float32
+    )
+    return bg_map, l_spread
+
+
+def _has_cross_reference_merge(
+    ref_masks: Sequence[ReferenceForeground],
+    candidates: Sequence[CandidateRegion],
+    min_overlap_ratio: float = 0.10,
+) -> bool:
+    """Return True if a single candidate covers multiple distinct reference ROIs."""
+    if len(ref_masks) < 2 or not candidates:
+        return False
+    for cand in candidates:
+        cx, cy, cw, ch = cand.bbox_working
+        covered = 0
+        for ref_fg in ref_masks:
+            rx, ry, rw, rh = ref_fg.roi_working
+            ix1 = max(rx, cx)
+            iy1 = max(ry, cy)
+            ix2 = min(rx + rw, cx + cw)
+            iy2 = min(ry + rh, cy + ch)
+            if ix1 >= ix2 or iy1 >= iy2:
+                continue
+            ref_slice = ref_fg.mask[iy1 - ry : iy2 - ry, ix1 - rx : ix2 - rx]
+            cand_slice = cand.mask[iy1 - cy : iy2 - cy, ix1 - cx : ix2 - cx]
+            overlap = int(np.count_nonzero(cv2.bitwise_and(ref_slice, cand_slice)))
+            if overlap >= max(1, int(round(min_overlap_ratio * ref_fg.area_px))):
+                covered += 1
+        if covered >= 2:
+            return True
+    return False
+
+
+def _has_low_saturation_reference(
+    ctx: ImageContext, ref_masks: Sequence[ReferenceForeground]
+) -> bool:
+    """Return True if any reference foreground has low mean HSV saturation (< 0.20)."""
+    src_hsv = (
+        ctx.working_unblurred_hsv
+        if ctx.working_unblurred_hsv is not None
+        else ctx.working_hsv
+    )
+    for ref_fg in ref_masks:
+        rx, ry, rw, rh = ref_fg.roi_working
+        roi_s = src_hsv[ry : ry + rh, rx : rx + rw, 1]
+        fg = ref_fg.mask > 0
+        if np.any(fg) and (float(roi_s[fg].mean()) / 255.0) < 0.20:
+            return True
+    return False
+
+
+def _run_spatial_bg_lab(
+    ctx: ImageContext,
+    references: Sequence[ReferenceROI],
+    bg_estimate: BackgroundEstimate,
+    bg_map: np.ndarray,
+    mask_config: MaskConfig,
+    kernel_size: int,
+    initial_warnings: list[str],
+) -> tuple[
+    np.ndarray,
+    tuple[CandidateRegion, ...],
+    tuple[ReferenceForeground, ...],
+    dict[str, Any],
+    bool,
+    tuple[str, ...],
+]:
+    """Run spatially adaptive Lab background subtraction for uneven illumination."""
+    h, w = ctx.work_height, ctx.work_width
+    warnings = list(initial_warnings)
+    dist_map = np.linalg.norm(ctx.working_lab.astype(np.float32) - bg_map, axis=2)
+    raw_mask = (dist_map > mask_config.bg_lab_distance_threshold).astype(np.uint8) * 255
+    clean_mask = _apply_morphology(raw_mask, kernel_size, mask_config)
+    occupancy = float(np.count_nonzero(clean_mask)) / float(h * w)
+
+    candidates, counts = _extract_candidates_from_mask(
+        clean_mask, mask_config, source_path="spatial_bg_lab"
+    )
+
+    ref_foregrounds: list[ReferenceForeground] = []
+    for ref in references:
+        rx, ry, rw, rh = ref.roi_working
+        min_fg = max(16, int(round(0.05 * rw * rh)))
+        local_fg = _keep_dominant_foreground(clean_mask[ry : ry + rh, rx : rx + rw])
+        area = int(np.count_nonzero(local_fg))
+        if area >= min_fg:
+            ref_foregrounds.append(
+                ReferenceForeground(
+                    label=ref.label,
+                    roi_working=ref.roi_working,
+                    mask=local_fg,
+                    area_px=area,
+                    method="spatial_bg_lab",
+                )
+            )
+        else:
+            try:
+                ref_foregrounds.append(
+                    extract_reference_foreground(ctx, ref, bg_estimate, mask_config)
+                )
+            except ReferenceForegroundError as exc:
+                warnings.append(str(exc))
+
+    support_px, unsupported = _check_reference_candidate_support(
+        ref_foregrounds, candidates
+    )
+    if unsupported:
+        warnings.append(
+            "Spatial background candidates do not support reference(s): "
+            + ", ".join(unsupported)
+            + "."
+        )
+
+    reliable = (
+        len(ref_foregrounds) == len(references)
+        and not unsupported
+        and len(candidates) > 0
+        and occupancy <= mask_config.max_area_ratio
+        and counts["rejected_oversized"] == 0
+    )
+    if not reliable and len(warnings) == len(initial_warnings):
+        warnings.append(
+            "Spatial background subtraction produced an implausible or empty mask."
+        )
+
+    diagnostics = {
+        **counts,
+        "occupancy_ratio": occupancy,
+        "reference_support_px": support_px,
+    }
+    return (
+        clean_mask,
+        candidates,
+        tuple(ref_foregrounds),
+        diagnostics,
+        reliable,
+        tuple(warnings),
+    )
+
+
 def _run_backproj_fallback(
     ctx: ImageContext,
     references: Sequence[ReferenceROI],
@@ -554,6 +713,8 @@ def search_candidates(
     h, w = ctx.work_height, ctx.work_width
     kernel_size = compute_scale_aware_kernel_size(w, h, mask_config)
     bg_estimate = estimate_border_background(ctx.working_lab, mask_config)
+    bg_map, interior_l_spread = _measure_interior_illumination_spread(ctx.working_lab)
+    uneven_illumination = interior_l_spread > mask_config.bg_lab_distance_threshold
 
     # Primary path: float32 Lab distance from border background + conservative morphology.
     bg_vec = np.array(bg_estimate.median_lab, dtype=np.float32)
@@ -617,6 +778,13 @@ def search_candidates(
                 "Primary retained candidates do not support reference ROI(s): "
                 + ", ".join(unsupported_primary)
             )
+        elif uneven_illumination and _has_cross_reference_merge(
+            ref_masks_primary, primary_candidates
+        ):
+            fallback_reason = (
+                f"Uneven illumination (interior L spread={interior_l_spread:.1f}) "
+                "merged distinct reference ROIs under border_lab"
+            )
 
     if fallback_reason is None:
         warnings.extend(ref_errors)
@@ -625,6 +793,7 @@ def search_candidates(
             "kernel_size": kernel_size,
             "border_mad_lab": bg_estimate.mad_lab,
             "border_coherent": bg_estimate.is_coherent,
+            "interior_l_spread": interior_l_spread,
             "occupancy_ratio": primary_occupancy,
             "reference_support_px": primary_support_px,
             "expected_reference_count": len(references),
@@ -648,6 +817,44 @@ def search_candidates(
         )
 
     warnings.append(f"Fallback triggered: {fallback_reason}.")
+
+    # Prefer spatially adaptive Lab subtraction when interior illumination varies strongly
+    # and global border subtraction failed/merged (instead of hue-only backprojection).
+    if bg_estimate.is_coherent and uneven_illumination:
+        sp_mask, sp_cands, sp_refs, sp_diag, sp_rel, sp_warns = _run_spatial_bg_lab(
+            ctx=ctx,
+            references=references,
+            bg_estimate=bg_estimate,
+            bg_map=bg_map,
+            mask_config=mask_config,
+            kernel_size=kernel_size,
+            initial_warnings=warnings,
+        )
+        sp_diag["kernel_size"] = kernel_size
+        sp_diag["border_mad_lab"] = bg_estimate.mad_lab
+        sp_diag["border_coherent"] = bg_estimate.is_coherent
+        sp_diag["interior_l_spread"] = interior_l_spread
+        sp_diag["expected_reference_count"] = len(references)
+        sp_diag["is_blank_scene"] = False
+        sp_diag["valid_classification_input"] = (
+            sp_rel and len(sp_cands) > 0 and len(sp_refs) == len(references)
+        )
+        sp_diag["fallback_triggered"] = True
+        sp_diag["fallback_reason"] = fallback_reason
+        final_sp_warnings = list(sp_warns)
+        if not sp_rel:
+            final_sp_warnings.append("Segmentation result marked unreliable.")
+        return SegmentationResult(
+            candidates=sp_cands,
+            search_path="spatial_bg_lab" if sp_refs else "unreliable",
+            reliable=sp_rel,
+            warnings=tuple(final_sp_warnings),
+            background_estimate=bg_estimate,
+            reference_masks=sp_refs,
+            foreground_mask=sp_mask,
+            diagnostics=sp_diag,
+        )
+
     fb_mask, fb_candidates, fb_refs, fb_diag, fb_reliable, fb_warnings = (
         _run_backproj_fallback(
             ctx=ctx,
@@ -659,10 +866,52 @@ def search_candidates(
             initial_warnings=warnings,
         )
     )
+    if uneven_illumination and (
+        not fb_reliable or _has_low_saturation_reference(ctx, fb_refs)
+    ):
+        sp_warnings_init = [
+            *warnings,
+            "Switching from backproj_fallback to spatial_bg_lab under uneven illumination.",
+        ]
+        sp_mask, sp_cands, sp_refs, sp_diag, sp_rel, sp_warns = _run_spatial_bg_lab(
+            ctx=ctx,
+            references=references,
+            bg_estimate=bg_estimate,
+            bg_map=bg_map,
+            mask_config=mask_config,
+            kernel_size=kernel_size,
+            initial_warnings=sp_warnings_init,
+        )
+        sp_diag["kernel_size"] = kernel_size
+        sp_diag["border_mad_lab"] = bg_estimate.mad_lab
+        sp_diag["border_coherent"] = bg_estimate.is_coherent
+        sp_diag["interior_l_spread"] = interior_l_spread
+        sp_diag["expected_reference_count"] = len(references)
+        sp_diag["is_blank_scene"] = False
+        sp_diag["valid_classification_input"] = (
+            sp_rel and len(sp_cands) > 0 and len(sp_refs) == len(references)
+        )
+        sp_diag["fallback_triggered"] = True
+        sp_diag["fallback_reason"] = fallback_reason
+        final_sp_warnings = list(sp_warns)
+        if not sp_rel:
+            final_sp_warnings.append("Segmentation result marked unreliable.")
+        return SegmentationResult(
+            candidates=sp_cands,
+            search_path="spatial_bg_lab" if sp_refs else "unreliable",
+            reliable=sp_rel,
+            warnings=tuple(final_sp_warnings),
+            background_estimate=bg_estimate,
+            reference_masks=sp_refs,
+            foreground_mask=sp_mask,
+            diagnostics=sp_diag,
+        )
+
     search_path = "backproj_fallback" if fb_refs else "unreliable"
     fb_diag["kernel_size"] = kernel_size
     fb_diag["border_mad_lab"] = bg_estimate.mad_lab
     fb_diag["border_coherent"] = bg_estimate.is_coherent
+    fb_diag["interior_l_spread"] = interior_l_spread
     fb_diag["expected_reference_count"] = len(references)
     fb_diag["is_blank_scene"] = False
     fb_diag["valid_classification_input"] = (
