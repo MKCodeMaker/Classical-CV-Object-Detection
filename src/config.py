@@ -11,6 +11,9 @@ class ConfigError(ValueError):
     """Raised when configuration values are invalid."""
 
 
+RESERVED_LABELS: frozenset[str] = frozenset({"unknown"})
+
+
 def _require_int(value: Any, name: str) -> int:
     if isinstance(value, bool) or not isinstance(value, int):
         raise ConfigError(f"{name} must be an integer, got {type(value).__name__}")
@@ -175,10 +178,20 @@ def normalize_weights(
         raise ConfigError(
             f"Feature weights must be non-negative, got ({c}, {s}, {t})"
         )
-    total = c + s + t
-    if total <= 0.0:
+    max_weight = max(c, s, t)
+    if max_weight <= 0.0:
         raise ConfigError("Sum of feature weights must be > 0.0")
-    return (c / total, s / total, t / total)
+
+    # Scale by max_weight before summing to prevent floating-point overflow/underflow.
+    c_scaled = c / max_weight
+    s_scaled = s / max_weight
+    t_scaled = t / max_weight
+    scaled_total = c_scaled + s_scaled + t_scaled
+    return (
+        c_scaled / scaled_total,
+        s_scaled / scaled_total,
+        t_scaled / scaled_total,
+    )
 
 
 @dataclass(frozen=True)
@@ -211,8 +224,8 @@ class ScoringConfig:
             )
 
         total = c + s + t
-        if total <= 0.0:
-            raise ConfigError("Sum of feature weights must be > 0.0")
+        if not math.isfinite(total) or total <= 0.0:
+            raise ConfigError("Sum of feature weights must be finite and > 0.0")
         if abs(total - 1.0) > tol:
             raise ConfigError(
                 f"Feature weights must sum to 1.0 within {tol}, got {total}"

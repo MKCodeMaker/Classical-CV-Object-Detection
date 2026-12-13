@@ -131,6 +131,20 @@ class TestScoringConfig(unittest.TestCase):
         with self.assertRaises(ConfigError):
             normalize_weights(math.nan, 0.5, 0.5)
 
+    def test_normalize_weights_handles_overflow_and_underflow(self) -> None:
+        c, s, t = normalize_weights(1e308, 1e308, 1e308)
+        self.assertTrue(all(math.isfinite(w) for w in (c, s, t)))
+        self.assertAlmostEqual(c, 1.0 / 3.0, places=6)
+        self.assertAlmostEqual(s, 1.0 / 3.0, places=6)
+        self.assertAlmostEqual(t, 1.0 / 3.0, places=6)
+        self.assertAlmostEqual(c + s + t, 1.0, places=6)
+
+        c2, s2, t2 = normalize_weights(1e-308, 1e-308, 0.0)
+        self.assertTrue(all(math.isfinite(w) for w in (c2, s2, t2)))
+        self.assertAlmostEqual(c2, 0.5, places=6)
+        self.assertAlmostEqual(s2, 0.5, places=6)
+        self.assertEqual(t2, 0.0)
+
     def test_invalid_scoring_values_raise(self) -> None:
         invalid_cases = [
             {"color_weight": -0.1, "shape_weight": 0.6, "texture_weight": 0.5},
@@ -163,8 +177,8 @@ class TestPipelineConfig(unittest.TestCase):
             PipelineConfig(scale="invalid")  # type: ignore[arg-type]
 
 
-class TestCliStepOne(unittest.TestCase):
-    """Verify CLI --help works and unimplemented execution exits nonzero."""
+class TestCliValidation(unittest.TestCase):
+    """Verify CLI --help and Step 2 argument/input validation."""
 
     def test_cli_help(self) -> None:
         proc = subprocess.run(
@@ -177,23 +191,33 @@ class TestCliStepOne(unittest.TestCase):
         for flag in ("--image", "--labels", "--roi1", "--roi2", "--output-dir", "--max-dim"):
             self.assertIn(flag, proc.stdout)
 
-    def test_cli_run_fails_cleanly_in_step_one(self) -> None:
+    def test_cli_missing_image_fails_cleanly(self) -> None:
         proc = subprocess.run(
             [
                 sys.executable,
                 str(PROJECT_ROOT / "main.py"),
                 "--image",
-                "data/sample.jpg",
+                "data/nonexistent_sample.jpg",
                 "--labels",
                 "Apple",
                 "Orange",
+                "--roi1",
+                "10",
+                "10",
+                "30",
+                "30",
+                "--roi2",
+                "60",
+                "10",
+                "30",
+                "30",
             ],
             capture_output=True,
             text=True,
             check=False,
         )
         self.assertNotEqual(proc.returncode, 0)
-        self.assertIn("not implemented", proc.stderr.lower())
+        self.assertIn("not found", proc.stderr.lower())
 
     def test_cli_rejects_duplicate_labels(self) -> None:
         proc = subprocess.run(
@@ -212,6 +236,69 @@ class TestCliStepOne(unittest.TestCase):
         )
         self.assertEqual(proc.returncode, 2)
         self.assertIn("distinct", proc.stderr.lower())
+
+    def test_cli_rejects_reserved_unknown_label(self) -> None:
+        for bad_label in ("Unknown", "unknown", " UNKNOWN "):
+            with self.subTest(bad_label=bad_label):
+                proc = subprocess.run(
+                    [
+                        sys.executable,
+                        str(PROJECT_ROOT / "main.py"),
+                        "--image",
+                        "data/sample.jpg",
+                        "--labels",
+                        bad_label,
+                        "Orange",
+                    ],
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                self.assertEqual(proc.returncode, 2)
+                self.assertIn("reserved", proc.stderr.lower())
+
+    def test_cli_rejects_incomplete_roi_arguments(self) -> None:
+        single_roi_proc = subprocess.run(
+            [
+                sys.executable,
+                str(PROJECT_ROOT / "main.py"),
+                "--image",
+                "data/sample.jpg",
+                "--labels",
+                "Apple",
+                "Orange",
+                "--roi1",
+                "10",
+                "10",
+                "40",
+                "40",
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(single_roi_proc.returncode, 2)
+        self.assertIn("both --roi1 and --roi2", single_roi_proc.stderr.lower())
+
+        short_roi_proc = subprocess.run(
+            [
+                sys.executable,
+                str(PROJECT_ROOT / "main.py"),
+                "--image",
+                "data/sample.jpg",
+                "--labels",
+                "Apple",
+                "Orange",
+                "--roi1",
+                "10",
+                "10",
+                "40",
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(short_roi_proc.returncode, 2)
 
 
 if __name__ == "__main__":

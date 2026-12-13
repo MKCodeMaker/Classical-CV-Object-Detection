@@ -3,20 +3,29 @@
 from __future__ import annotations
 
 import argparse
+import json
 from pathlib import Path
 import sys
 from typing import Sequence
 
 from src.config import ConfigError, PipelineConfig, ScaleConfig
+from src.image_io import (
+    ImageLoadError,
+    ROISelectionError,
+    build_input_metadata,
+    prepare_image_context,
+    select_references,
+    validate_category_labels,
+)
 
 
 def build_parser() -> argparse.ArgumentParser:
-    """Create the argument parser with planned prototype input/output options."""
+    """Create the argument parser with prototype input/output options."""
     parser = argparse.ArgumentParser(
         prog="main.py",
         description=(
             "Model-free classical computer vision object detection prototype "
-            "(Step 1 initialization; detection stages not yet implemented)."
+            "(Step 2: image input and reference selection; detection stages pending)."
         ),
     )
     parser.add_argument(
@@ -30,7 +39,10 @@ def build_parser() -> argparse.ArgumentParser:
         nargs=2,
         metavar=("LABEL1", "LABEL2"),
         required=True,
-        help="Two distinct category names corresponding to the reference selections.",
+        help=(
+            "Two distinct non-empty category names (excluding reserved 'Unknown') "
+            "corresponding to the reference selections."
+        ),
     )
     parser.add_argument(
         "--roi1",
@@ -67,15 +79,22 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    """Parse CLI arguments and report Stage 1 initialization status."""
+    """Run Step 2 image loading, working-space preparation, and ROI selection."""
     parser = build_parser()
     args = parser.parse_args(argv)
 
-    if args.labels[0].strip() == "" or args.labels[1].strip() == "":
-        print("Error: --labels values must be non-empty.", file=sys.stderr)
+    try:
+        labels = validate_category_labels(args.labels)
+    except ROISelectionError as exc:
+        print(f"Label error: {exc}", file=sys.stderr)
         return 2
-    if args.labels[0].strip().lower() == args.labels[1].strip().lower():
-        print("Error: --labels must specify two distinct categories.", file=sys.stderr)
+
+    if (args.roi1 is None) != (args.roi2 is None):
+        print(
+            "ROI error: Both --roi1 and --roi2 must be provided together for headless mode, "
+            "or omit both for interactive ROI selection.",
+            file=sys.stderr,
+        )
         return 2
 
     try:
@@ -84,13 +103,33 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(f"Configuration error: {exc}", file=sys.stderr)
         return 2
 
-    _ = config
-    print(
-        "Error: Detection pipeline is not implemented yet (Step 1 initialization only). "
-        "Implement Steps 2-6 before running detection.",
-        file=sys.stderr,
+    try:
+        ctx = prepare_image_context(args.image, config.scale)
+    except ImageLoadError as exc:
+        print(f"Image load error: {exc}", file=sys.stderr)
+        return 1
+
+    try:
+        references = select_references(
+            ctx,
+            labels,
+            config.scale,
+            roi1=args.roi1,
+            roi2=args.roi2,
+        )
+    except ROISelectionError as exc:
+        print(f"ROI selection error: {exc}", file=sys.stderr)
+        return 2
+
+    metadata = build_input_metadata(ctx, references)
+    metadata["output_dir"] = str(args.output_dir)
+    metadata["stage"] = "step2_input_and_reference_selection"
+    metadata["note"] = (
+        "Image loaded and reference ROIs validated; object search and matching "
+        "are not implemented until Steps 3-6."
     )
-    return 1
+    print(json.dumps(metadata, indent=2))
+    return 0
 
 
 if __name__ == "__main__":

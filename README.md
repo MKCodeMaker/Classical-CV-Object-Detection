@@ -11,15 +11,15 @@ Lightweight, CPU-only prototype for **model-free object detection using classica
   - **No hardcoded counts, positions, dimensions, class colours, or apple/orange-specific rules.**
 - **Reference Initialization Disclosure:** Because there is no labelled training dataset, the prototype requires manual selection of **one representative example per category from the same input photograph** (via `cv2.selectROI` interactively, or explicit `--roi1` / `--roi2` pixel rectangles for reproducible headless runs).
 
-## Project Status (Step 1 — Initialization Only)
+## Project Status (Step 2 — Image Input & Reference Selection)
 
 | Stage / Component | Status | Notes |
 | --- | --- | --- |
 | Project layout, `.gitignore`, `requirements.txt` | **Implemented (Step 1)** | Minimal prototype structure and pinned tested dependencies |
 | Centralized validated configuration (`src/config.py`) | **Implemented (Step 1)** | Scale, mask, feature, and provisional scoring defaults with validation |
-| CLI `--help` interface (`main.py`) | **Implemented (Step 1)** | Exposes planned options; detection exits non-zero until Steps 2–6 |
-| Configuration & CLI unit tests (`tests/test_config.py`) | **Implemented (Step 1)** | `unittest` suite covering invalid configs and Step 1 CLI behavior |
-| Image I/O, working scale, ROI selection (`src/image_io.py`) | **Planned (Step 2)** | Not yet implemented |
+| CLI `--help` & Step 2 execution (`main.py`) | **Implemented (Step 2)** | Validates labels/ROIs, loads image, outputs input/ROI metadata |
+| Image I/O, working scale, ROI selection (`src/image_io.py`) | **Implemented (Step 2)** | BGR loading, bounded resize, blurred HSV/Lab/Gray, headless & interactive ROIs |
+| Configuration, CLI & image/ROI tests (`tests/`) | **Implemented (Step 2)** | `unittest` suite covering config, coordinate mapping, and ROI validation |
 | Background Lab mask & back-projection fallback (`src/segmentation.py`) | **Planned (Step 3)** | Not yet implemented |
 | Conditional distance-transform + watershed splitting | **Planned (Step 4)** | Not yet implemented |
 | Masked HSV, shape, and texture descriptors (`src/features.py`) | **Planned (Step 5)** | Not yet implemented |
@@ -47,14 +47,15 @@ Input Photo (Original Space)
 
 All bounding boxes and ROIs use explicit `(x, y, width, height)` tuples/lists with clear distinction between **original pixel coordinates** and **working-image pixel coordinates**:
 
-1. **Image / Scale Context** *(planned in `src/image_io.py`)*:
+1. **Image / Scale Context** *(implemented in `src/image_io.py`)*:
    - Original BGR image (`uint8`), `(orig_width, orig_height)`
-   - Working BGR, HSV (`H: 0–179`, `S: 0–255`, `V: 0–255`), Lab, and grayscale images (`uint8`)
+   - Working BGR, blurred BGR, HSV (`H: 0–179`, `S: 0–255`, `V: 0–255`), Lab, and grayscale images (`uint8`)
    - `(work_width, work_height)` and exact `(scale_x, scale_y)` where `scale_x = work_width / orig_width` and `scale_y = work_height / orig_height` for mapping boxes back to original pixel space.
-2. **Reference ROI** *(planned in `src/image_io.py`)*:
-   - `label`: non-empty category string (`label1 != label2`)
+2. **Reference ROI** *(implemented in `src/image_io.py`)*:
+   - `label`: non-empty category string (`label1 != label2`, excluding reserved `"Unknown"`)
    - `roi_original`: `(x, y, width, height)` in original pixel coordinates
    - `roi_working`: `(x, y, width, height)` mapped and clamped to working-image bounds
+   - `selection_mode`: `"explicit"` (headless) or `"interactive"` (`cv2.selectROI`)
 3. **Candidate Region** *(planned in `src/segmentation.py`)*:
    - `candidate_id`: unique integer ID
    - `bbox_working`: `(x, y, width, height)` in working-image coordinates
@@ -80,7 +81,7 @@ All bounding boxes and ROIs use explicit `(x, y, width, height)` tuples/lists wi
    - `reason`: decision explanation
    - Exported alongside image metadata, effective config snapshot, search diagnostics, per-class + unknown counts, and measured stage timings (ms).
 
-## Repository Layout (Step 1)
+## Repository Layout (Step 2)
 
 ```text
 Classical-CV-Object-Detection/
@@ -91,9 +92,11 @@ Classical-CV-Object-Detection/
   src/
     __init__.py
     config.py
+    image_io.py
   tests/
     __init__.py
     test_config.py
+    test_image_io.py
   data/
     .gitkeep
   outputs/
@@ -122,4 +125,10 @@ python main.py --help
 python -m unittest discover -s tests -v
 ```
 
-> **Note:** Running `main.py` with detection arguments in Step 1 intentionally returns a non-zero exit code until image I/O and detection stages are implemented in Steps 2–6.
+Step 2 headless input & ROI validation example (no classification/detection claimed yet):
+
+```powershell
+python main.py --image data/your_photo.jpg --labels CategoryA CategoryB --roi1 100 120 150 150 --roi2 400 130 160 160
+```
+
+> **Note:** Step 2 validates image loading, working-image scaling, and reference ROI selection only. Object search, separation, descriptors, and matching are implemented in Steps 3–6.
