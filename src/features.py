@@ -286,15 +286,19 @@ def _extract_texture_features(
 ) -> TextureFeatures:
     """Compute Sobel gradient and Laplacian statistics over eroded interior pixels."""
     bx, by, bw, bh = bbox_working
-    erode_px = feature_config.texture_erode_px
+    # Account for both preceding Gaussian smoothing and derivative kernel support
+    # (square Chebyshev reach) so background changes outside the mask do not leak.
+    blur_radius = max(0, ctx.gaussian_kernel_size // 2)
+    deriv_radius = max(1, feature_config.sobel_ksize // 2)
+    effective_erode_px = max(feature_config.texture_erode_px, blur_radius + deriv_radius)
 
-    if erode_px > 0:
+    if effective_erode_px > 0:
         # Pad 1px zero border so mask edges touching crop boundaries still erode inward.
         padded_mask = cv2.copyMakeBorder(
             local_mask, 1, 1, 1, 1, cv2.BORDER_CONSTANT, value=0
         )
-        k = 2 * erode_px + 1
-        kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (k, k))
+        k = 2 * effective_erode_px + 1
+        kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (k, k))
         interior_mask = cv2.erode(padded_mask, kernel, iterations=1)[1:-1, 1:-1]
     else:
         interior_mask = local_mask
@@ -307,7 +311,7 @@ def _extract_texture_features(
             f"Insufficient interior pixels after erosion ({interior_count} < {MIN_TEXTURE_INTERIOR_PIXELS}).",
         )
 
-    pad = max(2, feature_config.sobel_ksize // 2 + 1)
+    pad = max(2, deriv_radius + 1)
     x0 = max(0, bx - pad)
     y0 = max(0, by - pad)
     x1 = min(ctx.work_width, bx + bw + pad)
@@ -375,8 +379,18 @@ def extract_region_descriptor(
     mask_u8 = ((local_mask > 0).astype(np.uint8)) * 255
     mask_area_px = int(np.count_nonzero(mask_u8))
 
-    roi_hsv = ctx.working_hsv[by : by + bh, bx : bx + bw]
-    roi_lab = ctx.working_lab[by : by + bh, bx : bx + bw]
+    src_hsv = (
+        ctx.working_unblurred_hsv
+        if ctx.working_unblurred_hsv is not None
+        else cv2.cvtColor(ctx.working_bgr, cv2.COLOR_BGR2HSV)
+    )
+    src_lab = (
+        ctx.working_unblurred_lab
+        if ctx.working_unblurred_lab is not None
+        else cv2.cvtColor(ctx.working_bgr, cv2.COLOR_BGR2Lab)
+    )
+    roi_hsv = src_hsv[by : by + bh, bx : bx + bw]
+    roi_lab = src_lab[by : by + bh, bx : bx + bw]
 
     color = _extract_color_features(roi_hsv, roi_lab, mask_u8, feature_config)
     shape = _extract_shape_features(mask_u8, contour)

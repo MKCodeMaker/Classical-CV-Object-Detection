@@ -84,6 +84,38 @@ class SegmentationResult:
     foreground_mask: np.ndarray
     diagnostics: dict[str, Any]
 
+    @property
+    def is_valid_classification_input(self) -> bool:
+        """Return True only when segmentation is reliable, non-blank, and references match."""
+        expected_refs = int(self.diagnostics.get("expected_reference_count", 2))
+        return (
+            self.reliable
+            and not bool(self.diagnostics.get("is_blank_scene", False))
+            and len(self.candidates) > 0
+            and len(self.reference_masks) == expected_refs
+            and bool(self.diagnostics.get("valid_classification_input", False))
+        )
+
+
+def validate_classification_input(seg_result: SegmentationResult) -> None:
+    """Reject blank, unreliable, or missing-reference segmentation before classification."""
+    if seg_result.diagnostics.get("is_blank_scene") or not seg_result.candidates:
+        raise SegmentationError(
+            "Segmentation produced zero candidates (blank or empty scene); "
+            "not valid classification input."
+        )
+    expected_refs = int(seg_result.diagnostics.get("expected_reference_count", 2))
+    if len(seg_result.reference_masks) != expected_refs:
+        raise SegmentationError(
+            f"Missing reference foreground mask(s): expected {expected_refs}, "
+            f"got {len(seg_result.reference_masks)}."
+        )
+    if not seg_result.reliable or not seg_result.diagnostics.get(
+        "valid_classification_input", False
+    ):
+        reason = "; ".join(seg_result.warnings) if seg_result.warnings else "unreliable segmentation"
+        raise SegmentationError(f"Segmentation is not valid classification input: {reason}")
+
 
 def compute_scale_aware_kernel_size(
     work_width: int, work_height: int, mask_config: MaskConfig
@@ -595,8 +627,13 @@ def search_candidates(
             "border_coherent": bg_estimate.is_coherent,
             "occupancy_ratio": primary_occupancy,
             "reference_support_px": primary_support_px,
+            "expected_reference_count": len(references),
             "is_blank_scene": is_blank_frame,
-            "valid_classification_input": (not is_blank_frame) and len(primary_candidates) > 0,
+            "valid_classification_input": (
+                (not is_blank_frame)
+                and len(primary_candidates) > 0
+                and len(ref_masks_primary) == len(references)
+            ),
             "fallback_triggered": False,
         }
         return SegmentationResult(
@@ -626,8 +663,13 @@ def search_candidates(
     fb_diag["kernel_size"] = kernel_size
     fb_diag["border_mad_lab"] = bg_estimate.mad_lab
     fb_diag["border_coherent"] = bg_estimate.is_coherent
+    fb_diag["expected_reference_count"] = len(references)
     fb_diag["is_blank_scene"] = False
-    fb_diag["valid_classification_input"] = fb_reliable and len(fb_candidates) > 0
+    fb_diag["valid_classification_input"] = (
+        fb_reliable
+        and len(fb_candidates) > 0
+        and len(fb_refs) == len(references)
+    )
     fb_diag["fallback_triggered"] = True
     fb_diag["fallback_reason"] = fallback_reason
 
@@ -860,6 +902,7 @@ def split_merged_candidates(
 
     if seg_result.diagnostics.get("is_blank_scene") or not seg_result.candidates:
         diagnostics = dict(seg_result.diagnostics)
+        diagnostics["valid_classification_input"] = False
         diagnostics["watershed"] = {
             "attempted": 0,
             "split_parents": 0,
@@ -947,7 +990,14 @@ def split_merged_candidates(
     post_support_px, post_unsupported = _check_reference_candidate_support(
         seg_result.reference_masks, reindexed
     )
-    reliable = seg_result.reliable
+    expected_refs = int(seg_result.diagnostics.get("expected_reference_count", 2))
+    has_all_refs = len(seg_result.reference_masks) == expected_refs
+    reliable = seg_result.reliable and has_all_refs
+    if not has_all_refs:
+        warnings.append(
+            f"Missing reference foreground mask(s): expected {expected_refs}, "
+            f"got {len(seg_result.reference_masks)}."
+        )
     if post_unsupported:
         reliable = False
         warnings.append(
@@ -959,7 +1009,12 @@ def split_merged_candidates(
     diagnostics = dict(seg_result.diagnostics)
     diagnostics["retained_candidates"] = len(reindexed)
     diagnostics["reference_support_px"] = post_support_px
-    diagnostics["valid_classification_input"] = reliable and len(reindexed) > 0
+    diagnostics["valid_classification_input"] = (
+        reliable
+        and has_all_refs
+        and (not bool(seg_result.diagnostics.get("is_blank_scene", False)))
+        and len(reindexed) > 0
+    )
     diagnostics["watershed"] = {
         "attempted": attempted,
         "split_parents": split_parents,

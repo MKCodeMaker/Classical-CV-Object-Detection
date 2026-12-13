@@ -48,6 +48,9 @@ class ImageContext:
     work_height: int
     scale_x: float
     scale_y: float
+    working_unblurred_hsv: np.ndarray | None = None
+    working_unblurred_lab: np.ndarray | None = None
+    gaussian_kernel_size: int = 5
 
     def to_metadata(self) -> dict[str, Any]:
         """Return image dimensions and scale metadata without private full paths."""
@@ -180,6 +183,8 @@ def prepare_image_context(
     working_hsv = cv2.cvtColor(working_blurred_bgr, cv2.COLOR_BGR2HSV)
     working_lab = cv2.cvtColor(working_blurred_bgr, cv2.COLOR_BGR2Lab)
     working_gray = cv2.cvtColor(working_blurred_bgr, cv2.COLOR_BGR2GRAY)
+    working_unblurred_hsv = cv2.cvtColor(working_bgr, cv2.COLOR_BGR2HSV)
+    working_unblurred_lab = cv2.cvtColor(working_bgr, cv2.COLOR_BGR2Lab)
 
     return ImageContext(
         source_path=path,
@@ -195,6 +200,9 @@ def prepare_image_context(
         work_height=work_height,
         scale_x=scale_x,
         scale_y=scale_y,
+        working_unblurred_hsv=working_unblurred_hsv,
+        working_unblurred_lab=working_unblurred_lab,
+        gaussian_kernel_size=k,
     )
 
 

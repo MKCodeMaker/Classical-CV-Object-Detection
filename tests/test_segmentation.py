@@ -16,11 +16,13 @@ from src.config import FeatureConfig, MaskConfig, ScaleConfig
 from src.image_io import prepare_image_context, select_references
 from src.segmentation import (
     ReferenceForegroundError,
+    SegmentationError,
     estimate_border_background,
     extract_reference_foreground,
     render_segmentation_debug,
     search_candidates,
     split_merged_candidates,
+    validate_classification_input,
 )
 
 
@@ -546,16 +548,65 @@ class TestConditionalWatershed(unittest.TestCase):
                 reliable=True,
                 warnings=raw_res.warnings,
                 background_estimate=raw_res.background_estimate,
-                reference_masks=(*raw_res.reference_masks, bad_ref_fg),
+                reference_masks=(raw_res.reference_masks[0], bad_ref_fg),
                 foreground_mask=raw_res.foreground_mask,
                 diagnostics=raw_res.diagnostics,
             )
             post_res = split_merged_candidates(ctx, fake_raw, cfg)
             self.assertFalse(post_res.reliable)
+            self.assertFalse(post_res.is_valid_classification_input)
             self.assertFalse(post_res.diagnostics["valid_classification_input"])
             self.assertTrue(
                 any("Post-watershed retained candidates do not support" in w for w in post_res.warnings)
             )
+            with self.assertRaises(SegmentationError):
+                validate_classification_input(post_res)
+
+    def test_unreliable_or_missing_reference_cannot_pass_classification_gate(self) -> None:
+        img = np.full((300, 400, 3), (230, 230, 230), dtype=np.uint8)
+        cv2.circle(img, (100, 150), 40, (210, 70, 30), -1)
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            path, ctx, refs = _write_and_prepare(
+                tmpdir,
+                "missing_ref_gate.png",
+                img,
+                roi1=(50, 100, 100, 100),
+                roi2=(250, 100, 90, 90),  # empty background patch
+            )
+            raw_res = search_candidates(ctx, refs, MaskConfig(), FeatureConfig())
+            split_res = split_merged_candidates(ctx, raw_res, MaskConfig())
+            self.assertFalse(split_res.is_valid_classification_input)
+            with self.assertRaises(SegmentationError):
+                validate_classification_input(split_res)
+
+            # CLI must also exit non-zero instead of succeeding on missing reference.
+            proc = subprocess.run(
+                [
+                    sys.executable,
+                    str(PROJECT_ROOT / "main.py"),
+                    "--image",
+                    str(path),
+                    "--labels",
+                    "CatA",
+                    "CatB",
+                    "--roi1",
+                    "50",
+                    "100",
+                    "100",
+                    "100",
+                    "--roi2",
+                    "250",
+                    "100",
+                    "90",
+                    "90",
+                ],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertNotEqual(proc.returncode, 0)
+            self.assertIn("missing reference foreground mask", proc.stderr.lower())
 
 
 if __name__ == "__main__":

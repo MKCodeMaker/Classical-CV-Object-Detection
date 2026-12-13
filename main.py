@@ -29,6 +29,7 @@ from src.segmentation import (
     render_segmentation_debug,
     search_candidates,
     split_merged_candidates,
+    validate_classification_input,
 )
 
 
@@ -157,6 +158,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     ref_descriptor_summaries: list[dict[str, object]] = []
     cand_descriptor_summaries: list[dict[str, object]] = []
     if not seg_result.diagnostics.get("is_blank_scene"):
+        try:
+            validate_classification_input(seg_result)
+        except SegmentationError as exc:
+            print(f"Segmentation error: {exc}", file=sys.stderr)
+            return 1
+
         try:
             for idx, ref_fg in enumerate(seg_result.reference_masks, start=1):
                 ref_desc = extract_reference_descriptor(

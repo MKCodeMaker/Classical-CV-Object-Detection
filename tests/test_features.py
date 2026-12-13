@@ -92,6 +92,56 @@ class TestHandcraftedFeatures(unittest.TestCase):
             self.assertAlmostEqual(desc_a.texture.sobel_mean, desc_b.texture.sobel_mean, places=5)
             self.assertAlmostEqual(desc_a.texture.laplacian_mean, desc_b.texture.laplacian_mean, places=5)
 
+    def test_background_independence_with_default_gaussian_and_derivative_config(self) -> None:
+        bbox = (80, 60, 120, 120)
+        mask = np.zeros((120, 120), dtype=np.uint8)
+        cv2.circle(mask, (60, 60), 42, 255, -1)
+
+        def _draw_textured_object(canvas: np.ndarray) -> None:
+            cv2.circle(canvas, (140, 120), 42, (40, 175, 60), -1)
+            for delta in range(-24, 25, 8):
+                cv2.line(canvas, (140 + delta, 96), (140 + delta, 144), (20, 100, 30), 2)
+
+        img_light = np.full((240, 300, 3), (245, 245, 245), dtype=np.uint8)
+        _draw_textured_object(img_light)
+
+        img_dark = np.full((240, 300, 3), (10, 10, 220), dtype=np.uint8)
+        _draw_textured_object(img_dark)
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            p_light = Path(tmpdir) / "default_light.png"
+            p_dark = Path(tmpdir) / "default_dark.png"
+            self.assertTrue(cv2.imwrite(str(p_light), img_light))
+            self.assertTrue(cv2.imwrite(str(p_dark), img_dark))
+
+            # Actual default ScaleConfig (gaussian_kernel_size=5) and FeatureConfig (erode=2, sobel=3).
+            default_scale = ScaleConfig()
+            default_feat = FeatureConfig()
+            ctx_light = prepare_image_context(p_light, default_scale)
+            ctx_dark = prepare_image_context(p_dark, default_scale)
+
+            desc_light = extract_region_descriptor(ctx_light, bbox, mask, default_feat)
+            desc_dark = extract_region_descriptor(ctx_dark, bbox, mask, default_feat)
+
+            self.assertTrue(np.array_equal(desc_light.color.hsv_hist, desc_dark.color.hsv_hist))
+            self.assertEqual(desc_light.color.mean_lab_norm, desc_dark.color.mean_lab_norm)
+            self.assertEqual(desc_light.shape, desc_dark.shape)
+            self.assertTrue(desc_light.texture.valid)
+            self.assertEqual(desc_light.texture, desc_dark.texture)
+
+            # Even with larger Gaussian (7) + Sobel (5), automatic kernel-aware erosion
+            # still isolates interior texture from background changes.
+            large_scale = ScaleConfig(gaussian_kernel_size=7)
+            large_feat = FeatureConfig(texture_erode_px=2, sobel_ksize=5)
+            d_large_a = extract_region_descriptor(
+                prepare_image_context(p_light, large_scale), bbox, mask, large_feat
+            )
+            d_large_b = extract_region_descriptor(
+                prepare_image_context(p_dark, large_scale), bbox, mask, large_feat
+            )
+            self.assertTrue(d_large_a.texture.valid)
+            self.assertEqual(d_large_a.texture, d_large_b.texture)
+
     def test_distinct_colors_shapes_textures_and_rotation_invariant_aspect_ratio(self) -> None:
         img = np.full((320, 460, 3), (235, 235, 235), dtype=np.uint8)
         # 1) Smooth blue circle
