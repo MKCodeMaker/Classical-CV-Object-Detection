@@ -87,7 +87,7 @@ source .venv/bin/activate
 pip install -r requirements.txt
 ```
 
-[requirements.txt](file:///d:/Classical%20CV%20Object%20Detection/requirements.txt):
+[requirements.txt](requirements.txt):
 ```text
 opencv-python==5.1.0.95
 numpy==2.5.5
@@ -133,7 +133,7 @@ All coordinates use explicit `(x, y, width, height)` tuples/lists distinguishing
 > - **Designations:** `data/demo1.jpg.jpeg` is the **primary successful demonstration** (uneven top-edge shadow, no direct flash glare); `data/demo2.jpg.jpeg` is the **lighting stress test** (vignette + direct camera flash glare + corner shadow). Results are single-photo measurements, not a generalization claim.
 > - **GUI verification status:** OpenCV HighGUI window creation (`cv2.namedWindow` / `cv2.destroyWindow`) succeeded on this Windows machine; manual mouse-drag `cv2.selectROI` interaction was not simulated and remains for owner desktop execution using the interactive command above.
 
-### Evaluation Summary (Deterministic 1-to-1 `IoU >= 0.50`, default config, zero tuning)
+### Evaluation Summary (Deterministic 1-to-1 `IoU >= 0.50`, default configuration after development fixes)
 
 Reproduce via:
 ```powershell
@@ -190,21 +190,21 @@ python -m unittest discover -s tests -v
 
 | ID | Requirement / Constraint | Implementation Reference | Test / Evaluation Evidence | Output / Status |
 | --- | --- | --- | --- | --- |
-| R1 | Single real input photo with two categories (4–5 per category requested; 4+3 supplied) | [main.py](file:///d:/Classical%20CV%20Object%20Detection/main.py), [src/image_io.py](file:///d:/Classical%20CV%20Object%20Detection/src/image_io.py) | `scripts/evaluate_benchmark.py` on `demo1` & `demo2` | **PASS (with disclosed 4+3 count deviation)** |
-| R2 | Locate & label every visible instance; no hardcoded count, positions, dimensions, class colours, or fruit rules | [src/segmentation.py](file:///d:/Classical%20CV%20Object%20Detection/src/segmentation.py), [src/features.py](file:///d:/Classical%20CV%20Object%20Detection/src/features.py), [src/matching.py](file:///d:/Classical%20CV%20Object%20Detection/src/matching.py) | `test_regression_step7.py`, `test_matching.py`, `demo1` (`7/7` TP) | **PASS** (`demo1`: `TP=7, FP=0, FN=0`; `demo2` stress: `TP=6, FP=2, FN=1`) |
-| R3 | Classical CV search, region description, and explicit similarity matching | [src/segmentation.py](file:///d:/Classical%20CV%20Object%20Detection/src/segmentation.py), [src/features.py](file:///d:/Classical%20CV%20Object%20Detection/src/features.py), [src/matching.py](file:///d:/Classical%20CV%20Object%20Detection/src/matching.py) | `tests/test_segmentation.py`, `tests/test_features.py`, `tests/test_matching.py` | **PASS** |
-| R4 | No training, learned weights, pretrained detectors/VLMs, cloud APIs, or GPU; manual 2-ROI assumption disclosed | [requirements.txt](file:///d:/Classical%20CV%20Object%20Detection/requirements.txt), AST import audit, [README.md](file:///d:/Classical%20CV%20Object%20Detection/README.md) | `test_opencv_and_numpy_available`, AST import check (`cv2`, `numpy`, stdlib only) | **PASS** |
-| R5 | Lightweight & CPU-only; actual machine metrics reported without unverified edge claims | [scripts/evaluate_benchmark.py](file:///d:/Classical%20CV%20Object%20Detection/scripts/evaluate_benchmark.py) | 20-run CPU benchmark (`162.5 ms` @ `1024px`, `52.8 ms` @ `640px` on `demo2`) | **PASS (laptop CPU verified; edge hardware untested)** |
+| R1 | Single real input photo with two categories (4–5 per category requested; 4+3 supplied) | [main.py](main.py), [src/image_io.py](src/image_io.py) | `scripts/evaluate_benchmark.py` on `demo1` & `demo2` | **PARTIAL** (disclosed 4+3 object count vs. 4–5 per category requested) |
+| R2 | Locate & label every visible instance; no hardcoded count, positions, dimensions, class colours, or fruit rules | [src/segmentation.py](src/segmentation.py), [src/features.py](src/features.py), [src/matching.py](src/matching.py) | `test_regression_step7.py`, `test_matching.py`, `demo1` (`7/7` TP) | **PASS** (`demo1`: `TP=7, FP=0, FN=0`; `demo2` stress: `TP=6, FP=2, FN=1`) |
+| R3 | Classical CV search, region description, and explicit similarity matching | [src/segmentation.py](src/segmentation.py), [src/features.py](src/features.py), [src/matching.py](src/matching.py) | `tests/test_segmentation.py`, `tests/test_features.py`, `tests/test_matching.py` | **PASS** |
+| R4 | No training, learned weights, pretrained detectors/VLMs, cloud APIs, or GPU; manual 2-ROI assumption disclosed | [requirements.txt](requirements.txt), AST import audit, [README.md](README.md) | `test_opencv_and_numpy_available`, AST import check (`cv2`, `numpy`, stdlib only) | **PASS** |
+| R5 | Lightweight & CPU-only; actual machine metrics reported without unverified edge claims | [scripts/evaluate_benchmark.py](scripts/evaluate_benchmark.py) | 20-run CPU benchmark (`162.5 ms` @ `1024px`, `52.8 ms` @ `640px` on `demo2`) | **PASS (laptop CPU verified; edge hardware untested)** |
 
 ### Optional / Engineering Prototype Additions
 
 | Addition | Purpose | Implementation Reference | Evidence / Status |
 | --- | --- | --- | --- |
-| Headless `--roi1` / `--roi2` coordinate mode | Reproducible non-GUI execution & automated testing | [src/image_io.py](file:///d:/Classical%20CV%20Object%20Detection/src/image_io.py) (`select_references`) | **PASS** (`test_headless_selection_skips_gui_and_validates_bounds`) |
-| Spatial illumination fallback (`spatial_bg_lab`) | Handle vignette / uneven illumination gradients | [src/segmentation.py](file:///d:/Classical%20CV%20Object%20Detection/src/segmentation.py) (`_run_spatial_bg_lab`) | **PASS** (`test_uneven_illumination_vignette_triggers_spatial_bg_lab`, `demo1`, `demo2`) |
-| Conditional watershed separation | Split touching items without splitting isolated/elongated objects | [src/segmentation.py](file:///d:/Classical%20CV%20Object%20Detection/src/segmentation.py) (`split_merged_candidates`) | **PASS** (`tests/test_segmentation.py`) |
-| `Unknown` rejection & JSON/image export | Surface uncertain/low-match regions & timings cleanly | [src/matching.py](file:///d:/Classical%20CV%20Object%20Detection/src/matching.py), [src/visualization.py](file:///d:/Classical%20CV%20Object%20Detection/src/visualization.py) | **PASS** (`tests/test_matching.py`) |
-| Evaluation & CPU benchmark script | Deterministic IoU >= 0.50 scoring & CPU timing/RSS | [scripts/evaluate_benchmark.py](file:///d:/Classical%20CV%20Object%20Detection/scripts/evaluate_benchmark.py) | **PASS** (`test_one_to_one_greedy_iou_matching`, `outputs/final_demo/`) |
+| Headless `--roi1` / `--roi2` coordinate mode | Reproducible non-GUI execution & automated testing | [src/image_io.py](src/image_io.py) (`select_references`) | **PASS** (`test_headless_selection_skips_gui_and_validates_bounds`) |
+| Spatial illumination fallback (`spatial_bg_lab`) | Handle vignette / uneven illumination gradients | [src/segmentation.py](src/segmentation.py) (`_run_spatial_bg_lab`) | **PASS** (`test_uneven_illumination_vignette_triggers_spatial_bg_lab`, `demo1`, `demo2`) |
+| Conditional watershed separation | Split touching items without splitting isolated/elongated objects | [src/segmentation.py](src/segmentation.py) (`split_merged_candidates`) | **PASS** (`tests/test_segmentation.py`) |
+| `Unknown` rejection & JSON/image export | Surface uncertain/low-match regions & timings cleanly | [src/matching.py](src/matching.py), [src/visualization.py](src/visualization.py) | **PASS** (`tests/test_matching.py`) |
+| Evaluation & CPU benchmark script | Deterministic IoU >= 0.50 scoring & CPU timing/RSS | [scripts/evaluate_benchmark.py](scripts/evaluate_benchmark.py) | **PASS** (`test_one_to_one_greedy_iou_matching`, `outputs/final_demo/`) |
 
 ---
 
