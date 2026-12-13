@@ -309,17 +309,20 @@ class TestHandcraftedFeatures(unittest.TestCase):
                     "100",
                     "100",
                     "100",
+                    "--output-dir",
+                    str(Path(tmpdir) / "out"),
                 ],
                 capture_output=True,
                 text=True,
                 check=False,
             )
             self.assertEqual(proc.returncode, 0, msg=proc.stderr)
-            payload = json.loads(proc.stdout)
-            self.assertEqual(payload["stage"], "step5_feature_extraction_diagnostics")
-            self.assertEqual(len(payload["reference_descriptors"]), 2)
-            self.assertEqual(len(payload["candidate_descriptors"]), 2)
-            self.assertNotIn("detections", payload)
+            summary = json.loads(proc.stdout)
+            results = json.loads(
+                Path(summary["outputs"]["results_json"]).read_text(encoding="utf-8")
+            )
+            self.assertEqual(results["total_detections"], 2)
+            self.assertEqual(results["counts"], {"BlueBall": 1, "GreenBall": 1})
 
 
 if __name__ == "__main__":

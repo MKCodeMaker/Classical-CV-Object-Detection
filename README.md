@@ -11,18 +11,19 @@ Lightweight, CPU-only prototype for **model-free object detection using classica
   - **No hardcoded counts, positions, dimensions, class colours, or apple/orange-specific rules.**
 - **Reference Initialization Disclosure:** Because there is no labelled training dataset, the prototype requires manual selection of **one representative example per category from the same input photograph** (via `cv2.selectROI` interactively, or explicit `--roi1` / `--roi2` pixel rectangles for reproducible headless runs).
 
-## Project Status (Step 5 — Handcrafted Colour, Shape & Texture Descriptors)
+## Project Status (Step 6 — Similarity Matching, Labelling & Counting)
 
 | Stage / Component | Status | Notes |
 | --- | --- | --- |
 | Project layout, `.gitignore`, `requirements.txt` | **Implemented (Step 1)** | Minimal prototype structure and pinned tested dependencies |
 | Centralized validated configuration (`src/config.py`) | **Implemented (Step 1)** | Scale, mask, feature, watershed, and provisional scoring defaults with validation |
-| Image I/O, working scale, ROI selection (`src/image_io.py`) | **Implemented (Step 2)** | BGR loading, bounded resize, blurred HSV/Lab/Gray, headless & interactive ROIs |
+| Image I/O, working scale, ROI selection (`src/image_io.py`) | **Implemented (Step 2)** | BGR loading, bounded resize, unblurred & blurred HSV/Lab/Gray, headless & interactive ROIs |
 | Background Lab mask & back-projection fallback (`src/segmentation.py`) | **Implemented (Step 3)** | Border Lab search, ROI foreground isolation, back-projection fallback, debug overlays |
-| Conditional distance-transform + watershed splitting (`src/segmentation.py`) | **Implemented (Step 4)** | Candidate-local distance peaks, valley checks, `cv2.watershed`, validation & fallback |
-| Masked HSV, shape, and texture descriptors (`src/features.py`) | **Implemented (Step 5)** | Shared reference/candidate 2D HSV, shape, and eroded-interior Sobel/Laplacian features |
-| CLI `--help` & Step 5 diagnostic mode (`main.py`) | **Implemented (Step 5)** | Outputs descriptor summaries alongside unlabelled candidates |
-| Configuration, image/ROI, segmentation & feature tests (`tests/`) | **Implemented (Step 5)** | `unittest` suite covering config, ROIs, search, watershed, and descriptors |
+| Conditional distance-transform + watershed splitting (`src/segmentation.py`) | **Implemented (Step 4)** | Candidate-local distance peaks, valley checks, `cv2.watershed`, classification gate |
+| Masked HSV, shape, and texture descriptors (`src/features.py`) | **Implemented (Step 5)** | Shared reference/candidate 2D HSV, shape, and kernel-eroded interior Sobel/Laplacian |
+| Similarity matching, reconciliation, visualization (`src/matching.py`, `src/visualization.py`) | **Implemented (Step 6)** | Weighted heuristic similarity, `Unknown` rejection, mask reconciliation, `annotated.png` & `results.json` |
+| End-to-end CLI (`main.py`) | **Implemented (Step 6)** | Interactive and headless coordinate modes with separated timing measurements |
+| Full automated unit/integration test suite (`tests/`) | **Implemented (Step 6)** | `unittest` suite covering config, I/O, search, watershed, features, matching & CLI |
 | Similarity matching, reconciliation, visualization (`src/matching.py`, `src/visualization.py`) | **Planned (Step 6)** | Not yet implemented |
 | Real-photo evaluation & CPU-only benchmark | **Planned (Step 7)** | Requires owner-supplied demonstration photograph |
 | Final verification & complete README | **Planned (Step 8)** | Not yet implemented |
@@ -68,20 +69,20 @@ All bounding boxes and ROIs use explicit `(x, y, width, height)` tuples/lists wi
    - `shape`: bounded/normalized features (`circularity`, `aspect_ratio`, `solidity`) plus `area_px` for diagnostics
    - `texture`: normalized eroded-interior Sobel gradient magnitude (`sobel_mean`, `sobel_std`) and `laplacian_mean`
    - `valid`: boolean flag and `invalid_reason` string if degenerate
-5. **Similarity Decision** *(planned in `src/matching.py`)*:
+5. **Similarity Decision** *(implemented in `src/matching.py`)*:
    - `label`: winning category name or `"Unknown"`
-   - `scores`: per-category heuristic similarity scores in `[0.0, 1.0]` (NOT probabilities or calibrated confidence; provisional weights `0.60` colour, `0.25` shape, `0.15` texture)
-   - `component_scores`: `(s_color, s_shape, s_texture)` per category
+   - `scores`: per-category heuristic similarity scores in `[0.0, 1.0]` (NOT probabilities or calibrated confidence; provisional weights `0.60` colour, `0.25` shape, `0.15` texture, renormalizing colour/shape weights when texture is unavailable)
+   - `component_scores`: `{"color", "shape", "texture"}` per category
    - `reason`: explicit accept, low-score rejection, ambiguity-margin rejection, or invalid-descriptor reason
-6. **Final Detection Record** *(planned in `main.py` / `src/visualization.py`)*:
+6. **Final Detection Record** *(implemented in `main.py` / `src/visualization.py`)*:
    - `id`: unique instance ID
    - `label`: category name or `"Unknown"`
    - `bbox`: `[x, y, width, height]` in **original pixel coordinates**
    - `scores`: per-category heuristic similarity scores
    - `reason`: decision explanation
-   - Exported alongside image metadata, effective config snapshot, search diagnostics, per-class + unknown counts, and measured stage timings (ms).
+   - Exported to `annotated.png` and `results.json` alongside image metadata, effective config snapshot, search diagnostics, per-class + unknown counts, and measured stage timings (ms).
 
-## Repository Layout (Step 5)
+## Repository Layout (Step 6)
 
 ```text
 Classical-CV-Object-Detection/
@@ -95,12 +96,15 @@ Classical-CV-Object-Detection/
     image_io.py
     segmentation.py
     features.py
+    matching.py
+    visualization.py
   tests/
     __init__.py
     test_config.py
     test_image_io.py
     test_segmentation.py
     test_features.py
+    test_matching.py
   data/
     .gitkeep
   outputs/
@@ -129,10 +133,11 @@ python main.py --help
 python -m unittest discover -s tests -v
 ```
 
-Step 5 diagnostic search & feature summary example (outputs unlabelled candidates and descriptors; no classification claimed yet):
+End-to-end CLI examples (interactive ROI selection or reproducible headless coordinates):
 
 ```powershell
-python main.py --image data/your_photo.jpg --labels CategoryA CategoryB --roi1 100 120 150 150 --roi2 400 130 160 160 --debug-segmentation --output-dir outputs/debug_step5
+python main.py --image data/your_photo.jpg --labels CategoryA CategoryB --output-dir outputs/demo
+python main.py --image data/your_photo.jpg --labels CategoryA CategoryB --roi1 100 120 150 150 --roi2 400 130 160 160 --output-dir outputs/demo
 ```
 
-> **Note:** Step 5 extracts handcrafted colour, shape, and texture descriptors for references and candidates. Similarity matching, labelling, and final output export are implemented in Step 6.
+> **Note:** Step 6 runs end-to-end detection, matching, and export (`annotated.png` + `results.json`). Real-photo evaluation and CPU benchmarking are covered in Step 7.

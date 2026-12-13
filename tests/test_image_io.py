@@ -274,6 +274,8 @@ class TestCliStepTwoIntegration(unittest.TestCase):
                     "180",
                     "--max-dim",
                     "400",
+                    "--output-dir",
+                    str(Path(tmpdir) / "out"),
                 ],
                 capture_output=True,
                 text=True,
@@ -283,15 +285,16 @@ class TestCliStepTwoIntegration(unittest.TestCase):
             after_sha = hashlib.sha256(img_path.read_bytes()).hexdigest()
             self.assertEqual(before_sha, after_sha)
 
-            payload = json.loads(proc.stdout)
-            self.assertEqual(payload["stage"], "step5_feature_extraction_diagnostics")
-            self.assertEqual(payload["image"]["original_size"], [800, 600])
-            self.assertEqual(payload["image"]["working_size"], [400, 300])
-            self.assertEqual(payload["references"][0]["label"], "Item1")
-            self.assertEqual(payload["references"][0]["roi_original"], [100, 200, 180, 180])
-            self.assertEqual(payload["references"][0]["roi_working"], [50, 100, 90, 90])
-            self.assertIn("candidates", payload)
-            self.assertNotIn("detections", payload)
+            summary = json.loads(proc.stdout)
+            results = json.loads(
+                Path(summary["outputs"]["results_json"]).read_text(encoding="utf-8")
+            )
+            self.assertEqual(results["original_size"], [800, 600])
+            self.assertEqual(results["working_size"], [400, 300])
+            self.assertEqual(results["categories"][0]["label"], "Item1")
+            self.assertEqual(results["categories"][0]["roi_original"], [100, 200, 180, 180])
+            self.assertEqual(results["categories"][0]["roi_working"], [50, 100, 90, 90])
+            self.assertEqual(results["total_detections"], len(results["detections"]))
 
 
 if __name__ == "__main__":

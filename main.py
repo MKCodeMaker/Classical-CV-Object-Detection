@@ -6,24 +6,23 @@ import argparse
 import json
 from pathlib import Path
 import sys
+import time
 from typing import Sequence
 
 from src.config import ConfigError, PipelineConfig, ScaleConfig
 from src.features import (
     FeatureExtractionError,
     ReferenceDescriptorError,
-    extract_candidate_descriptor,
     extract_reference_descriptor,
 )
 from src.image_io import (
     ImageLoadError,
     ROISelectionError,
-    build_input_metadata,
-    map_box_to_original,
     prepare_image_context,
     select_references,
     validate_category_labels,
 )
+from src.matching import MatchingError, match_candidates
 from src.segmentation import (
     SegmentationError,
     render_segmentation_debug,
@@ -31,16 +30,17 @@ from src.segmentation import (
     split_merged_candidates,
     validate_classification_input,
 )
+from src.visualization import VisualizationError, export_results
 
 
 def build_parser() -> argparse.ArgumentParser:
-    """Create the argument parser with prototype input/output options."""
+    """Create the argument parser for interactive or headless reference detection."""
     parser = argparse.ArgumentParser(
         prog="main.py",
         description=(
-            "Model-free classical computer vision object detection prototype "
-            "(Step 5: input, segmentation, conditional watershed, and handcrafted "
-            "descriptors; similarity matching pending)."
+            "Model-free classical computer vision object detection prototype. "
+            "Locates and labels instances of two user-selected reference categories "
+            "from a single input photograph without trained models."
         ),
     )
     parser.add_argument(
@@ -79,7 +79,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--output-dir",
         type=Path,
         default=Path("outputs"),
-        help="Directory where outputs (or Step 3 debug masks) will be written.",
+        help="Directory where annotated.png and results.json will be written.",
     )
     parser.add_argument(
         "--max-dim",
@@ -93,16 +93,13 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--debug-segmentation",
         action="store_true",
-        help=(
-            "Step 3 diagnostic mode: write foreground mask and unlabelled candidate "
-            "overlay images to --output-dir."
-        ),
+        help="Optional: also save foreground mask and candidate debug overlays to --output-dir.",
     )
     return parser
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    """Run Step 2 input/ROI selection and Step 3 class-agnostic candidate search."""
+    """Run the end-to-end classical CV detection, matching, and export pipeline."""
     parser = build_parser()
     args = parser.parse_args(argv)
 
@@ -126,12 +123,15 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(f"Configuration error: {exc}", file=sys.stderr)
         return 2
 
+    t_io = time.perf_counter()
     try:
         ctx = prepare_image_context(args.image, config.scale)
     except ImageLoadError as exc:
         print(f"Image load error: {exc}", file=sys.stderr)
         return 1
+    image_io_ms = (time.perf_counter() - t_io) * 1000.0
 
+    t_roi = time.perf_counter()
     try:
         references = select_references(
             ctx,
@@ -143,72 +143,71 @@ def main(argv: Sequence[str] | None = None) -> int:
     except ROISelectionError as exc:
         print(f"ROI selection error: {exc}", file=sys.stderr)
         return 2
+    roi_selection_ms = (time.perf_counter() - t_roi) * 1000.0
 
+    t_algo = time.perf_counter()
     try:
         raw_seg_result = search_candidates(ctx, references, config.mask, config.features)
         seg_result = split_merged_candidates(ctx, raw_seg_result, config.mask)
-        debug_paths: dict[str, str] = {}
+        validate_classification_input(seg_result)
+
+        ref_descriptors = []
+        for idx, ref_fg in enumerate(seg_result.reference_masks, start=1):
+            ref_desc = extract_reference_descriptor(
+                ctx, ref_fg, config.features, region_id=f"ref_{idx}"
+            )
+            ref_descriptors.append((ref_fg.label, ref_desc))
+
+        matching_result = match_candidates(
+            ctx=ctx,
+            seg_result=seg_result,
+            ref_descriptors=ref_descriptors,
+            feature_config=config.features,
+            scoring_config=config.scoring,
+        )
+    except ReferenceDescriptorError as exc:
+        print(f"Reference descriptor error: {exc}", file=sys.stderr)
+        return 2
+    except (SegmentationError, FeatureExtractionError, MatchingError) as exc:
+        print(f"Pipeline error: {exc}", file=sys.stderr)
+        return 1
+    algorithm_ms = (time.perf_counter() - t_algo) * 1000.0
+
+    timings_ms = {
+        "image_io_ms": round(image_io_ms, 3),
+        "roi_selection_ms": round(roi_selection_ms, 3),
+        "algorithm_ms": round(algorithm_ms, 3),
+    }
+
+    try:
+        exported = export_results(
+            output_dir=args.output_dir,
+            ctx=ctx,
+            references=references,
+            config=config,
+            seg_result=seg_result,
+            matching_result=matching_result,
+            timing_ms=timings_ms,
+        )
         if args.debug_segmentation:
-            rendered = render_segmentation_debug(ctx, seg_result, args.output_dir)
-            debug_paths = {key: str(path) for key, path in rendered.items()}
-    except (SegmentationError, OSError) as exc:
-        print(f"Segmentation error: {exc}", file=sys.stderr)
+            debug_paths = render_segmentation_debug(ctx, seg_result, args.output_dir)
+            exported.update(debug_paths)
+    except (VisualizationError, SegmentationError, OSError) as exc:
+        print(f"Output write error: {exc}", file=sys.stderr)
         return 1
 
-    ref_descriptor_summaries: list[dict[str, object]] = []
-    cand_descriptor_summaries: list[dict[str, object]] = []
-    if not seg_result.diagnostics.get("is_blank_scene"):
-        try:
-            validate_classification_input(seg_result)
-        except SegmentationError as exc:
-            print(f"Segmentation error: {exc}", file=sys.stderr)
-            return 1
-
-        try:
-            for idx, ref_fg in enumerate(seg_result.reference_masks, start=1):
-                ref_desc = extract_reference_descriptor(
-                    ctx, ref_fg, config.features, region_id=f"ref_{idx}"
-                )
-                ref_descriptor_summaries.append(
-                    {"label": ref_fg.label, **ref_desc.to_summary()}
-                )
-            for cand in seg_result.candidates:
-                cand_desc = extract_candidate_descriptor(ctx, cand, config.features)
-                cand_descriptor_summaries.append(cand_desc.to_summary())
-        except ReferenceDescriptorError as exc:
-            print(f"Reference descriptor error: {exc}", file=sys.stderr)
-            return 2
-        except FeatureExtractionError as exc:
-            print(f"Feature extraction error: {exc}", file=sys.stderr)
-            return 1
-
-    metadata = build_input_metadata(ctx, references)
-    metadata["stage"] = "step5_feature_extraction_diagnostics"
-    metadata["search_path"] = seg_result.search_path
-    metadata["reliable"] = seg_result.reliable
-    metadata["warnings"] = list(seg_result.warnings)
-    metadata["diagnostics"] = seg_result.diagnostics
-    metadata["reference_descriptors"] = ref_descriptor_summaries
-    metadata["candidates"] = [
-        {
-            **cand.to_metadata(bbox_original=map_box_to_original(cand.bbox_working, ctx)),
-            "status": "unlabelled_candidate",
-        }
-        for cand in seg_result.candidates
-    ]
-    metadata["candidate_descriptors"] = cand_descriptor_summaries
-    if debug_paths:
-        metadata["debug_artifacts"] = debug_paths
-    if seg_result.diagnostics.get("is_blank_scene"):
-        metadata["note"] = (
-            "Blank scene: zero candidates extracted (not valid classification input)."
-        )
-    else:
-        metadata["note"] = (
-            "Handcrafted descriptors extracted for references and candidates; "
-            "similarity matching and labelling (Step 6) are not yet implemented."
-        )
-    print(json.dumps(metadata, indent=2))
+    saved_payload = json.loads(exported["results_json"].read_text(encoding="utf-8"))
+    summary = {
+        "input_filename": ctx.source_path.name,
+        "search_path": seg_result.search_path,
+        "counts": matching_result.counts,
+        "unknown_count": matching_result.unknown_count,
+        "total_detections": matching_result.total_count,
+        "outputs": {k: str(v) for k, v in exported.items()},
+        "timing_ms": saved_payload["timing_ms"],
+        "warnings": list(matching_result.warnings),
+    }
+    print(json.dumps(summary, indent=2))
     return 0
 
 

@@ -364,14 +364,16 @@ class TestSegmentationFallbackAndDiagnostics(unittest.TestCase):
                 check=False,
             )
             self.assertEqual(proc.returncode, 0, msg=proc.stderr)
-            payload = json.loads(proc.stdout)
-            self.assertEqual(payload["stage"], "step5_feature_extraction_diagnostics")
-            self.assertEqual(payload["search_path"], "border_lab")
-            self.assertTrue(payload["reliable"])
-            self.assertEqual(len(payload["candidates"]), 2)
-            self.assertIn("watershed", payload["diagnostics"])
-            self.assertIn("debug_artifacts", payload)
-            self.assertTrue(Path(payload["debug_artifacts"]["foreground_mask"]).is_file())
+            summary = json.loads(proc.stdout)
+            results = json.loads(
+                Path(summary["outputs"]["results_json"]).read_text(encoding="utf-8")
+            )
+            self.assertEqual(results["search_diagnostics"]["search_path"], "border_lab")
+            self.assertTrue(results["search_diagnostics"]["reliable"])
+            self.assertEqual(results["total_detections"], 2)
+            self.assertIn("watershed", results["search_diagnostics"])
+            self.assertIn("foreground_mask", summary["outputs"])
+            self.assertTrue(Path(summary["outputs"]["foreground_mask"]).is_file())
 
 
 class TestConditionalWatershed(unittest.TestCase):
