@@ -123,6 +123,11 @@ def build_results_payload(
         "total_detections": matching_result.total_count,
         "matching_warnings": list(matching_result.warnings),
         "timing_ms": {k: round(float(v), 3) for k, v in timing_ms.items()},
+        "timing_note": (
+            "image_io_ms, roi_selection_ms, algorithm_ms, and annotated_image_export_ms "
+            "are measured prior to JSON serialization; results_json_write_ms and "
+            "end_to_end_ms are reported after JSON write completes."
+        ),
     }
 
 
@@ -135,6 +140,7 @@ def export_results(
     matching_result: MatchingResult,
     timing_ms: dict[str, float],
     annotated_filename: str = "annotated.png",
+    export_timings_out: dict[str, float] | None = None,
 ) -> dict[str, Path]:
     """Write annotated output image and results.json to output_dir."""
     out_path = Path(output_dir)
@@ -142,6 +148,18 @@ def export_results(
         raise VisualizationError(
             f"Output path exists and is not a directory: {out_path}"
         )
+
+    annotated_path = out_path / annotated_filename
+    results_path = out_path / "results.json"
+    source_resolved = ctx.source_path.resolve()
+    if (
+        annotated_path.resolve() == source_resolved
+        or results_path.resolve() == source_resolved
+    ):
+        raise VisualizationError(
+            f"Refusing to overwrite input source image: {source_resolved}"
+        )
+
     try:
         out_path.mkdir(parents=True, exist_ok=True)
     except OSError as exc:
@@ -149,10 +167,7 @@ def export_results(
             f"Could not create output directory '{out_path}': {exc}"
         ) from exc
 
-    t_write_start = time.perf_counter()
-    annotated_path = out_path / annotated_filename
-    results_path = out_path / "results.json"
-
+    t_img_start = time.perf_counter()
     annotated_img = render_annotated_image(
         ctx, matching_result, [ref.label for ref in references]
     )
@@ -167,17 +182,13 @@ def export_results(
             f"Failed to write annotated image to '{annotated_path}'."
         )
 
-    # Record output write elapsed ms up through image write + serialize JSON.
-    image_write_ms = (time.perf_counter() - t_write_start) * 1000.0
-    full_timings = dict(timing_ms)
-    full_timings["output_write_ms"] = round(image_write_ms, 3)
-    full_timings["total_ms"] = round(
-        full_timings.get("image_io_ms", 0.0)
-        + full_timings.get("roi_selection_ms", 0.0)
-        + full_timings.get("algorithm_ms", 0.0)
-        + image_write_ms,
-        3,
-    )
+    annotated_image_export_ms = round((time.perf_counter() - t_img_start) * 1000.0, 3)
+    pre_json_timings = {
+        "image_io_ms": round(float(timing_ms.get("image_io_ms", 0.0)), 3),
+        "roi_selection_ms": round(float(timing_ms.get("roi_selection_ms", 0.0)), 3),
+        "algorithm_ms": round(float(timing_ms.get("algorithm_ms", 0.0)), 3),
+        "annotated_image_export_ms": annotated_image_export_ms,
+    }
 
     payload = build_results_payload(
         ctx=ctx,
@@ -185,14 +196,20 @@ def export_results(
         config=config,
         seg_result=seg_result,
         matching_result=matching_result,
-        timing_ms=full_timings,
+        timing_ms=pre_json_timings,
     )
 
+    t_json_start = time.perf_counter()
     try:
         results_path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
     except OSError as exc:
         raise VisualizationError(
             f"Failed to write results JSON to '{results_path}': {exc}"
         ) from exc
+    results_json_write_ms = round((time.perf_counter() - t_json_start) * 1000.0, 3)
+
+    if export_timings_out is not None:
+        export_timings_out["annotated_image_export_ms"] = annotated_image_export_ms
+        export_timings_out["results_json_write_ms"] = results_json_write_ms
 
     return {"annotated_image": annotated_path, "results_json": results_path}

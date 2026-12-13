@@ -1040,10 +1040,20 @@ def render_segmentation_debug(
 ) -> dict[str, Path]:
     """Save diagnostic foreground mask and unlabelled candidate overlay images."""
     out_path = Path(output_dir)
-    out_path.mkdir(parents=True, exist_ok=True)
+    if out_path.exists() and not out_path.is_dir():
+        raise SegmentationError(
+            f"Debug output path exists and is not a directory: {out_path}"
+        )
 
     mask_path = out_path / "debug_foreground_mask.png"
     overlay_path = out_path / "debug_candidates_overlay.png"
+    source_resolved = ctx.source_path.resolve()
+    if mask_path.resolve() == source_resolved or overlay_path.resolve() == source_resolved:
+        raise SegmentationError(
+            f"Refusing to overwrite input source image with debug artifact: {source_resolved}"
+        )
+
+    out_path.mkdir(parents=True, exist_ok=True)
 
     overlay = ctx.working_bgr.copy()
     for candidate in result.candidates:

@@ -239,6 +239,22 @@ def _score_candidate_against_references(
 
     local_warnings = list(cand_desc.warnings)
     if s_tex_1 is None or s_tex_2 is None:
+        if (scoring_config.color_weight + scoring_config.shape_weight) <= 0.0:
+            zero_scores = {ref1_label: 0.0, ref2_label: 0.0}
+            empty_comps = {
+                ref1_label: {"color": s_col_1, "shape": s_shp_1, "texture": None},
+                ref2_label: {"color": s_col_2, "shape": s_shp_2, "texture": None},
+            }
+            local_warnings.append(
+                "Texture unavailable and colour/shape weights are both zero."
+            )
+            return (
+                UNKNOWN_LABEL,
+                zero_scores,
+                empty_comps,
+                f"Rejected as {UNKNOWN_LABEL}: texture feature unavailable and colour/shape weights are both zero.",
+                tuple(local_warnings),
+            )
         w_col, w_shp, w_tex = normalize_weights(
             scoring_config.color_weight, scoring_config.shape_weight, 0.0
         )

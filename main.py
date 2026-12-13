@@ -123,6 +123,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(f"Configuration error: {exc}", file=sys.stderr)
         return 2
 
+    t_e2e_start = time.perf_counter()
     t_io = time.perf_counter()
     try:
         ctx = prepare_image_context(args.image, config.scale)
@@ -179,6 +180,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         "algorithm_ms": round(algorithm_ms, 3),
     }
 
+    export_timings: dict[str, float] = {}
     try:
         exported = export_results(
             output_dir=args.output_dir,
@@ -188,15 +190,25 @@ def main(argv: Sequence[str] | None = None) -> int:
             seg_result=seg_result,
             matching_result=matching_result,
             timing_ms=timings_ms,
+            export_timings_out=export_timings,
         )
         if args.debug_segmentation:
+            t_debug = time.perf_counter()
             debug_paths = render_segmentation_debug(ctx, seg_result, args.output_dir)
+            export_timings["debug_write_ms"] = round(
+                (time.perf_counter() - t_debug) * 1000.0, 3
+            )
             exported.update(debug_paths)
     except (VisualizationError, SegmentationError, OSError) as exc:
         print(f"Output write error: {exc}", file=sys.stderr)
         return 1
 
-    saved_payload = json.loads(exported["results_json"].read_text(encoding="utf-8"))
+    end_to_end_ms = round((time.perf_counter() - t_e2e_start) * 1000.0, 3)
+    summary_timings = {
+        **timings_ms,
+        **export_timings,
+        "end_to_end_ms": end_to_end_ms,
+    }
     summary = {
         "input_filename": ctx.source_path.name,
         "search_path": seg_result.search_path,
@@ -204,7 +216,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         "unknown_count": matching_result.unknown_count,
         "total_detections": matching_result.total_count,
         "outputs": {k: str(v) for k, v in exported.items()},
-        "timing_ms": saved_payload["timing_ms"],
+        "timing_ms": summary_timings,
         "warnings": list(matching_result.warnings),
     }
     print(json.dumps(summary, indent=2))

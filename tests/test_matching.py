@@ -31,6 +31,8 @@ from src.matching import (
 )
 from src.segmentation import (
     CandidateRegion,
+    SegmentationError,
+    render_segmentation_debug,
     search_candidates,
     split_merged_candidates,
 )
@@ -180,6 +182,27 @@ class TestSimilarityMatchingAndReconciliation(unittest.TestCase):
         self.assertIsNone(comps["CatB"]["texture"])
         self.assertTrue(any("renormalized" in w.lower() for w in warns))
 
+    def test_unavailable_texture_with_zero_color_shape_weights_returns_unknown(self) -> None:
+        ref1 = _make_synthetic_descriptor(hue_idx=2, circularity=0.95, aspect_ratio=0.95, sobel_mean=0.02)
+        ref2 = _make_synthetic_descriptor(hue_idx=15, circularity=0.60, aspect_ratio=0.40, sobel_mean=0.20)
+        cand_no_tex = _make_synthetic_descriptor(
+            hue_idx=2,
+            circularity=0.95,
+            aspect_ratio=0.95,
+            sobel_mean=0.0,
+            texture_valid=False,
+        )
+        texture_only = ScoringConfig(color_weight=0.0, shape_weight=0.0, texture_weight=1.0)
+        lbl, scores, comps, reason, warns = _score_candidate_against_references(
+            cand_no_tex, "CatA", ref1, "CatB", ref2, texture_only
+        )
+        self.assertEqual(lbl, UNKNOWN_LABEL)
+        self.assertEqual(scores, {"CatA": 0.0, "CatB": 0.0})
+        self.assertIsNone(comps["CatA"]["texture"])
+        self.assertIsNone(comps["CatB"]["texture"])
+        self.assertIn("zero", reason.lower())
+        self.assertTrue(any("zero" in w.lower() for w in warns))
+
     def test_reconcile_suppresses_duplicates_but_preserves_disjoint_touching_masks(self) -> None:
         # Two disjoint half-masks whose bounding boxes touch/overlap slightly.
         m1 = np.zeros((40, 40), dtype=np.uint8)
@@ -289,9 +312,92 @@ class TestEndToEndStepSixPipeline(unittest.TestCase):
                     self.assertGreaterEqual(score, 0.0)
                     self.assertLessEqual(score, 1.0)
 
-            for key in ("image_io_ms", "roi_selection_ms", "algorithm_ms", "output_write_ms", "total_ms"):
+            for key in (
+                "image_io_ms",
+                "roi_selection_ms",
+                "algorithm_ms",
+                "annotated_image_export_ms",
+            ):
                 self.assertIn(key, results["timing_ms"])
                 self.assertGreaterEqual(results["timing_ms"][key], 0.0)
+            self.assertNotIn("results_json_write_ms", results["timing_ms"])
+            self.assertNotIn("end_to_end_ms", results["timing_ms"])
+
+            for key in (
+                "image_io_ms",
+                "roi_selection_ms",
+                "algorithm_ms",
+                "annotated_image_export_ms",
+                "results_json_write_ms",
+                "end_to_end_ms",
+            ):
+                self.assertIn(key, summary["timing_ms"])
+                self.assertGreaterEqual(summary["timing_ms"][key], 0.0)
+            self.assertGreaterEqual(
+                summary["timing_ms"]["end_to_end_ms"],
+                summary["timing_ms"]["algorithm_ms"],
+            )
+
+    def test_refuses_to_overwrite_source_image_for_outputs_or_debug_artifacts(self) -> None:
+        img = np.full((300, 400, 3), (235, 235, 235), dtype=np.uint8)
+        cv2.rectangle(img, (40, 100), (140, 200), (215, 75, 25), -1)
+        cv2.circle(img, (290, 150), 50, (35, 180, 45), -1)
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            out_dir = Path(tmpdir)
+            # Case 1: source image is named annotated.png inside --output-dir.
+            ann_src = out_dir / "annotated.png"
+            self.assertTrue(cv2.imwrite(str(ann_src), img))
+            ann_sha_before = hashlib.sha256(ann_src.read_bytes()).hexdigest()
+
+            proc = subprocess.run(
+                [
+                    sys.executable,
+                    str(PROJECT_ROOT / "main.py"),
+                    "--image",
+                    str(ann_src),
+                    "--labels",
+                    "BlueBox",
+                    "GreenCircle",
+                    "--roi1",
+                    "25",
+                    "85",
+                    "130",
+                    "130",
+                    "--roi2",
+                    "230",
+                    "90",
+                    "120",
+                    "120",
+                    "--output-dir",
+                    str(out_dir),
+                ],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertNotEqual(proc.returncode, 0)
+            self.assertIn("overwrite", proc.stderr.lower())
+            self.assertEqual(ann_sha_before, hashlib.sha256(ann_src.read_bytes()).hexdigest())
+
+            # Case 2: source image is named debug_foreground_mask.png inside debug output dir.
+            dbg_src = out_dir / "debug_foreground_mask.png"
+            self.assertTrue(cv2.imwrite(str(dbg_src), img))
+            dbg_sha_before = hashlib.sha256(dbg_src.read_bytes()).hexdigest()
+
+            ctx = prepare_image_context(dbg_src, ScaleConfig())
+            refs = select_references(
+                ctx,
+                ("BlueBox", "GreenCircle"),
+                ScaleConfig(),
+                roi1=(25, 85, 130, 130),
+                roi2=(230, 90, 120, 120),
+            )
+            seg = search_candidates(ctx, refs, MaskConfig(), FeatureConfig())
+            with self.assertRaises(SegmentationError) as exc_ctx:
+                render_segmentation_debug(ctx, seg, out_dir)
+            self.assertIn("overwrite", str(exc_ctx.exception).lower())
+            self.assertEqual(dbg_sha_before, hashlib.sha256(dbg_src.read_bytes()).hexdigest())
 
     def test_unknown_item_in_real_pipeline_and_blank_or_output_error_handling(self) -> None:
         # Scene with BlueSquare, GreenCircle, and an unrelated thin dark cross/star item -> Unknown.

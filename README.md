@@ -24,7 +24,6 @@ Lightweight, CPU-only prototype for **model-free object detection using classica
 | Similarity matching, reconciliation, visualization (`src/matching.py`, `src/visualization.py`) | **Implemented (Step 6)** | Weighted heuristic similarity, `Unknown` rejection, mask reconciliation, `annotated.png` & `results.json` |
 | End-to-end CLI (`main.py`) | **Implemented (Step 6)** | Interactive and headless coordinate modes with separated timing measurements |
 | Full automated unit/integration test suite (`tests/`) | **Implemented (Step 6)** | `unittest` suite covering config, I/O, search, watershed, features, matching & CLI |
-| Similarity matching, reconciliation, visualization (`src/matching.py`, `src/visualization.py`) | **Planned (Step 6)** | Not yet implemented |
 | Real-photo evaluation & CPU-only benchmark | **Planned (Step 7)** | Requires owner-supplied demonstration photograph |
 | Final verification & complete README | **Planned (Step 8)** | Not yet implemented |
 
